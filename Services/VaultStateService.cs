@@ -225,8 +225,23 @@ public class VaultStateService
         await PersistAsync();
     }
 
-    // --- 1-Click Encrypted iCloud Drive Backup / Restore Shortcut ---
-    public const string QuickBackupPassword = "PatrimoineArnaud2026";
+    // --- 1-Click Encrypted iCloud Drive Backup / Restore Shortcut (passphrase stored locally per device only) ---
+    public async Task<string> GetQuickBackupPassphraseAsync()
+    {
+        try
+        {
+            return await _js.InvokeAsync<string>("patrimoineInterop.getQuickBackupPassphrase") ?? string.Empty;
+        }
+        catch
+        {
+            return string.Empty;
+        }
+    }
+
+    public async Task SetQuickBackupPassphraseAsync(string? passphrase)
+    {
+        await _js.InvokeAsync<bool>("patrimoineInterop.setQuickBackupPassphrase", (passphrase ?? string.Empty).Trim());
+    }
 
     private sealed class QuickImportJsResult
     {
@@ -258,8 +273,12 @@ public class VaultStateService
     {
         try
         {
+            var passphrase = await GetQuickBackupPassphraseAsync();
+            if (string.IsNullOrWhiteSpace(passphrase))
+                return (false, "Aucune passphrase locale mémorisée sur cet appareil. Configurez-la une fois dans Réglages & Sync.");
+
             var plainJson = JsonSerializer.Serialize(Vault, JsonOptions);
-            var encrypted = await _js.InvokeAsync<string>("patrimoineInterop.encryptVault", plainJson, QuickBackupPassword);
+            var encrypted = await _js.InvokeAsync<string>("patrimoineInterop.encryptVault", plainJson, passphrase);
             var fileName = $"PatBac_{DateTime.Now:yyyyMMddHHmmss}.bin";
             var res = await _js.InvokeAsync<string>("patrimoineInterop.quickExportToICloud", fileName, encrypted);
 
@@ -289,13 +308,17 @@ public class VaultStateService
     {
         try
         {
+            var passphrase = await GetQuickBackupPassphraseAsync();
+            if (string.IsNullOrWhiteSpace(passphrase))
+                return (false, "Aucune passphrase locale mémorisée sur cet appareil. Configurez-la une fois dans Réglages & Sync.");
+
             var res = await _js.InvokeAsync<QuickImportJsResult>("patrimoineInterop.quickImportFromICloud");
             if (res.Status == "cancelled")
                 return (false, "Import 1-clic annulé.");
             if (res.Status != "ok" || string.IsNullOrWhiteSpace(res.Content))
                 return (false, "Aucun fichier coffre .bin valide sélectionné.");
 
-            var parsed = await DecryptVaultPreviewAsync(res.Content, QuickBackupPassword);
+            var parsed = await DecryptVaultPreviewAsync(res.Content, passphrase);
             await ImportVaultAsync(parsed, keepCurrentApiKey: true);
 
             var where = res.Source.StartsWith("folder:", StringComparison.Ordinal)

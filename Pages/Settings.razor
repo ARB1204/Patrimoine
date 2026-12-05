@@ -126,15 +126,37 @@
         </p>
 
         <div style="background:var(--surface-2); border:1px solid var(--border); border-radius:10px; padding:12px; margin-bottom:14px;">
-            <div style="font-size:12.5px; font-weight:700; margin-bottom:6px;">⚡ Raccourci 1-clic iCloud Drive (<code>PatBac_yyyyMMddHHmmss.bin</code>)</div>
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:6px;">
+                <span style="font-size:12.5px; font-weight:700;">⚡ Raccourci 1-clic iCloud Drive (<code>PatBac_yyyyMMddHHmmss.bin</code>)</span>
+                @if (_hasQuickPassphrase)
+                {
+                    <span class="badge badge-pos">✓ Passphrase mémorisée (locale)</span>
+                }
+                else
+                {
+                    <span class="badge badge-neutral">Passphrase à définir</span>
+                }
+            </div>
             <div style="font-size:12px; color:var(--text-muted); margin-bottom:10px;">
-                Export &amp; import complet chiffré AES-256-GCM en un clic (comptes, titres, relevés, SCI Exit, Prévoyance, Projection, Héritage, Impôts GE, préférences PDF).
+                Export &amp; import complet chiffré AES-256-GCM en un clic. La passphrase est stockée <strong>uniquement en local sur cet appareil</strong> (jamais dans le code ni sur GitHub).
+            </div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:10px;">
+                <input class="input" type="password" style="flex:1; min-width:180px;" @bind="_quickPassphrase" placeholder="Passphrase secrète pour le 1-clic" />
+                <button class="btn btn-secondary btn-sm" type="button" @onclick="SaveQuickPassphraseAsync">
+                    💾 Mémoriser sur cet appareil
+                </button>
+                @if (_hasQuickPassphrase)
+                {
+                    <button class="btn btn-secondary btn-sm" type="button" @onclick="ClearQuickPassphraseAsync" title="Oublier la passphrase sur cet appareil">
+                        ✕ Oublier
+                    </button>
+                }
             </div>
             <div class="btn-row">
-                <button class="btn btn-primary btn-sm" disabled="@_quickSyncBusy" @onclick="QuickExportICloudAsync">
+                <button class="btn btn-primary btn-sm" disabled="@(_quickSyncBusy || !_hasQuickPassphrase)" @onclick="QuickExportICloudAsync">
                     ☁️↑ Export complet 1-clic
                 </button>
-                <button class="btn btn-secondary btn-sm" disabled="@_quickSyncBusy" @onclick="QuickImportICloudAsync">
+                <button class="btn btn-secondary btn-sm" disabled="@(_quickSyncBusy || !_hasQuickPassphrase)" @onclick="QuickImportICloudAsync">
                     ☁️↓ Import complet 1-clic
                 </button>
                 <button class="btn btn-secondary btn-sm" disabled="@_quickSyncBusy" @onclick="PickICloudFolderAsync" title="Mémoriser le répertoire iCloud Drive sur macOS (Chrome/Edge/Arc)">
@@ -501,9 +523,11 @@
     private bool _isRefreshingPrices;
     private bool _createTodaySnapshotForPrices = true;
 
-    protected override void OnInitialized()
+    protected override async Task OnInitializedAsync()
     {
         SyncLocalCopies();
+        _quickPassphrase = await VaultState.GetQuickBackupPassphraseAsync();
+        _hasQuickPassphrase = !string.IsNullOrWhiteSpace(_quickPassphrase);
     }
 
     private void SyncLocalCopies()
@@ -629,6 +653,28 @@
     }
 
     private bool _quickSyncBusy;
+    private string _quickPassphrase = string.Empty;
+    private bool _hasQuickPassphrase;
+
+    private async Task SaveQuickPassphraseAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_quickPassphrase))
+        {
+            ShowBanner("Veuillez saisir une passphrase avant de la mémoriser.", true);
+            return;
+        }
+        await VaultState.SetQuickBackupPassphraseAsync(_quickPassphrase);
+        _hasQuickPassphrase = true;
+        ShowBanner("Passphrase 1-clic mémorisée uniquement sur cet appareil.", false);
+    }
+
+    private async Task ClearQuickPassphraseAsync()
+    {
+        _quickPassphrase = string.Empty;
+        _hasQuickPassphrase = false;
+        await VaultState.SetQuickBackupPassphraseAsync(null);
+        ShowBanner("Passphrase 1-clic effacée de cet appareil.", false);
+    }
 
     private async Task QuickExportICloudAsync()
     {

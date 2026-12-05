@@ -5,6 +5,7 @@ window.patrimoineInterop = (() => {
     const STORE_NAME = 'vaults';
     const VAULT_KEY = 'primary';
     const ICLOUD_DIR_KEY = 'quick_icloud_dir';
+    const QUICK_PASSPHRASE_KEY = 'patrimoine_quick_sync_passphrase_v1';
     const LOCK_CONFIG_KEY = 'patrimoine_device_lock_v1';
 
     function openDb() {
@@ -538,6 +539,24 @@ window.patrimoineInterop = (() => {
         return await pickFileViaInput();
     }
 
+    function getQuickBackupPassphrase() {
+        try {
+            return localStorage.getItem(QUICK_PASSPHRASE_KEY) || '';
+        } catch {
+            return '';
+        }
+    }
+
+    function setQuickBackupPassphrase(passphrase) {
+        try {
+            if (!passphrase) localStorage.removeItem(QUICK_PASSPHRASE_KEY);
+            else localStorage.setItem(QUICK_PASSPHRASE_KEY, passphrase);
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
     return {
         loadVaultJson,
         saveVaultJson,
@@ -548,6 +567,8 @@ window.patrimoineInterop = (() => {
         pickQuickBackupFolder,
         quickExportToICloud,
         quickImportFromICloud,
+        getQuickBackupPassphrase,
+        setQuickBackupPassphrase,
         printWithTitle,
         applyTheme,
         extractBasicPdfText,
