@@ -379,7 +379,7 @@
                                 }
                                 else
                                 {
-                                    <code style="font-size:12px;">@r.Isin</code>
+                                    <code style="font-size:12px;">@(!string.IsNullOrWhiteSpace(r.Isin) ? r.Isin : r.Symbol)</code>
                                 }
                             </td>
                             <td>

@@ -145,9 +145,17 @@ public class SecurityPriceService
             return (TrackedAssetKind.Gold, $"GOLD:{grams.ToString("0.####", CultureInfo.InvariantCulture)}:{currency}", grams, label);
         }
 
-        // 3. Standard ISIN securities (stocks, ETFs, funds, bonds)
+        // 3. Standard securities with ISIN (stocks, ETFs, funds, bonds)
         if (!string.IsNullOrWhiteSpace(isin))
             return (TrackedAssetKind.Isin, $"ISIN:{isin}", 0m, isin);
+
+        // 4. Fallback: positions without ISIN that have a valid ticker Symbol (excluding plain cash currencies)
+        if (!string.IsNullOrWhiteSpace(sym)
+            && pos.AssetClass != AssetClass.Cash
+            && sym is not ("CASH" or "CHF" or "EUR" or "USD" or "GBP" or "CAD" or "JPY"))
+        {
+            return (TrackedAssetKind.Isin, $"SYM:{sym}:{currency}", 0m, sym);
+        }
 
         return (TrackedAssetKind.Isin, string.Empty, 0m, string.Empty);
     }
