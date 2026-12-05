@@ -355,10 +355,12 @@
                         <th>Code / Type</th>
                         <th>Actif</th>
                         <th>Source</th>
+                        <th>Ticker / Place</th>
                         <th>Devise</th>
                         <th class="num">Cours précédent</th>
                         <th class="num">Nouveau cours</th>
                         <th>Statut</th>
+                        <th></th>
                     </tr>
                 </thead>
                 <tbody>
@@ -387,7 +389,7 @@
                                 </div>
                             </td>
                             <td>
-                                <select class="input" style="min-width:130px; padding:4px 8px; font-size:12px;"
+                                <select class="input" style="min-width:125px; padding:4px 8px; font-size:12px;"
                                         value="@r.Source"
                                         @onchange="e => OnInstrumentSourceChangedAsync(r, e)">
                                     @if (r.Kind != TrackedAssetKind.Isin)
@@ -399,6 +401,13 @@
                                     <option value="TwelveData">Twelve Data</option>
                                 </select>
                             </td>
+                            <td>
+                                <input class="input" style="width:110px; padding:4px 8px; font-size:12px;"
+                                       value="@r.TickerOverride"
+                                       placeholder="@(r.Kind == TrackedAssetKind.Isin ? "ex: TRI:TSX" : "auto")"
+                                       title="Ticker & place boursière (ex: TRI:TSX pour Toronto, NESN:SIX pour Zurich, AAPL pour US)"
+                                       @onchange="e => OnInstrumentTickerChangedAsync(r, e)" />
+                            </td>
                             <td><span class="badge badge-neutral">@r.Currency</span></td>
                             <td class="num" style="color:var(--text-muted);">
                                 @DisplayLabels.FormatMoney(r.PreviousPrice, r.Currency)
@@ -407,12 +416,20 @@
                                 <input class="input num" type="number" step="0.01"
                                        @bind="r.NewPrice"
                                        @bind:after="() => OnManualPriceEdited(r)"
-                                       style="width:125px; display:inline-block;" />
+                                       style="width:115px; display:inline-block;" />
                             </td>
                             <td>
-                                <span class="badge @(r.Updated ? "badge-pos" : "badge-neutral")">
+                                <span class="badge @(r.Updated ? "badge-pos" : "badge-neutral")" style="max-width:210px; white-space:normal; text-align:left;">
                                     @r.Status
                                 </span>
+                            </td>
+                            <td>
+                                <button type="button" class="btn btn-secondary btn-sm" style="padding:4px 8px;"
+                                        disabled="@_isRefreshingAllMarkets"
+                                        title="Tester / actualiser uniquement cet instrument"
+                                        @onclick="() => RefreshSingleInstrumentAsync(r)">
+                                    ↻
+                                </button>
                             </td>
                         </tr>
                     }
@@ -528,6 +545,7 @@
             FinnhubApiKey = s.FinnhubApiKey,
             TwelveDataApiKey = s.TwelveDataApiKey,
             InstrumentPriceSources = new Dictionary<string, string>(s.InstrumentPriceSources ?? new(), StringComparer.OrdinalIgnoreCase),
+            InstrumentTickers = new Dictionary<string, string>(s.InstrumentTickers ?? new(), StringComparer.OrdinalIgnoreCase),
             Theme = s.Theme,
             LastSyncAt = s.LastSyncAt,
             LastSyncFileName = s.LastSyncFileName,
@@ -603,6 +621,56 @@
         VaultState.Vault.Settings.InstrumentPriceSources[row.Key] = chosen;
         _settings.InstrumentPriceSources[row.Key] = chosen;
         await VaultState.PersistAsync();
+    }
+
+    private async Task OnInstrumentTickerChangedAsync(IsinPriceRow row, ChangeEventArgs e)
+    {
+        var ticker = (e.Value?.ToString() ?? string.Empty).Trim();
+        row.TickerOverride = ticker;
+        VaultState.Vault.Settings.InstrumentTickers ??= new(StringComparer.OrdinalIgnoreCase);
+        if (string.IsNullOrWhiteSpace(ticker))
+        {
+            VaultState.Vault.Settings.InstrumentTickers.Remove(row.Key);
+            _settings.InstrumentTickers.Remove(row.Key);
+        }
+        else
+        {
+            VaultState.Vault.Settings.InstrumentTickers[row.Key] = ticker;
+            _settings.InstrumentTickers[row.Key] = ticker;
+        }
+        await VaultState.PersistAsync();
+    }
+
+    private async Task RefreshSingleInstrumentAsync(IsinPriceRow row)
+    {
+        _isRefreshingAllMarkets = true;
+        row.Status = "Recherche…";
+        StateHasChanged();
+        try
+        {
+            var single = new List<IsinPriceRow> { row };
+            var (count, msg) = await PriceService.RefreshPricesAsync(single, VaultState.Vault.Settings, VaultState.Vault.ExchangeRates);
+            if (count > 0)
+            {
+                var affected = PriceService.ApplyPricesToVault(VaultState.Vault, single, _createTodaySnapshotForPrices);
+                if (affected > 0)
+                {
+                    VaultState.Vault.Settings.LastMarketRefreshAt = DateTimeOffset.UtcNow;
+                    await VaultState.PersistAsync();
+                    row.PreviousPrice = row.NewPrice;
+                }
+            }
+            ShowBanner($"{row.Name} : {row.Status}", count == 0 && !row.Status.Contains("inchangé", StringComparison.OrdinalIgnoreCase));
+        }
+        catch (Exception ex)
+        {
+            row.Status = $"Erreur : {ex.Message}";
+            ShowBanner($"{row.Name} : {ex.Message}", true);
+        }
+        finally
+        {
+            _isRefreshingAllMarkets = false;
+        }
     }
 
     private void OnManualPriceEdited(IsinPriceRow row)

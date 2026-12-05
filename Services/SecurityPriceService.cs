@@ -19,6 +19,7 @@ public class IsinPriceRow
     public TrackedAssetKind Kind { get; set; } = TrackedAssetKind.Isin;
     public string Isin { get; set; } = string.Empty;
     public string Symbol { get; set; } = string.Empty;
+    public string TickerOverride { get; set; } = string.Empty; // e.g. TRI:TSX, TRI.TO, NESN:SIX
     public string Name { get; set; } = string.Empty;
     public string Currency { get; set; } = "CHF";
     public decimal GramsPerUnit { get; set; } = 31.1034768m; // For Gold (1000g = 1kg bar, 31.1034768g = 1 troy oz)
@@ -81,6 +82,10 @@ public class SecurityPriceService
                         && !string.IsNullOrWhiteSpace(src)
                             ? src
                             : defaultSource;
+                    var savedTicker = vault.Settings.InstrumentTickers is not null
+                        && vault.Settings.InstrumentTickers.TryGetValue(key, out var tkr)
+                            ? tkr
+                            : string.Empty;
 
                     map[key] = new IsinPriceRow
                     {
@@ -88,6 +93,7 @@ public class SecurityPriceService
                         Kind = kind,
                         Isin = pos.Isin?.Trim().ToUpperInvariant() ?? string.Empty,
                         Symbol = pos.Symbol,
+                        TickerOverride = savedTicker,
                         Name = pos.Name,
                         Currency = currency,
                         GramsPerUnit = gramsPerUnit,
@@ -194,7 +200,7 @@ public class SecurityPriceService
 
         if (rows.Count > 0)
         {
-            var (count, _) = await RefreshPricesAsync(rows, vault.Settings, vault.ExchangeRates);
+            var (count, priceMsg) = await RefreshPricesAsync(rows, vault.Settings, vault.ExchangeRates);
             updatedAssets = count;
             affectedAccounts = ApplyPricesToVault(vault, rows, createTodaySnapshot);
 
@@ -205,7 +211,7 @@ public class SecurityPriceService
             if (btcCount > 0) summaryParts.Add("Bitcoin ✓");
             if (goldCount > 0) summaryParts.Add("Or ✓");
             if (isinCount > 0) summaryParts.Add($"{isinCount} titre(s) ISIN ✓");
-            if (updatedAssets == 0) summaryParts.Add("Cours titres/actifs inchangés");
+            if (updatedAssets == 0) summaryParts.Add(priceMsg);
         }
 
         var now = DateTimeOffset.UtcNow;
@@ -315,7 +321,8 @@ public class SecurityPriceService
                     {
                         r.NewPrice = r.PreviousPrice;
                         r.Updated = false;
-                        r.Status = "Finnhub : non trouvé";
+                        if (string.IsNullOrWhiteSpace(r.Status) || r.Status == "Cours actuel")
+                            r.Status = "Finnhub : non trouvé (vérifiez Ticker/Place)";
                     }
                 }
                 catch (Exception ex)
@@ -354,7 +361,8 @@ public class SecurityPriceService
                     {
                         r.NewPrice = r.PreviousPrice;
                         r.Updated = false;
-                        r.Status = "Twelve Data : non trouvé";
+                        if (string.IsNullOrWhiteSpace(r.Status) || r.Status == "Cours actuel")
+                            r.Status = "Twelve Data : non trouvé (essayez ex. TRI:TSX)";
                     }
                 }
                 catch (Exception ex)
@@ -396,9 +404,9 @@ public class SecurityPriceService
                     {
                         r.NewPrice = r.PreviousPrice;
                         r.Updated = false;
-                        r.Status = "Gemini indisponible";
+                        r.Status = $"Gemini : {ex.Message}";
                     }
-                    notes.Add($"Gemini indisponible ({ex.Message})");
+                    notes.Add($"Gemini : {ex.Message}");
                 }
             }
             else
@@ -546,31 +554,48 @@ public class SecurityPriceService
         foreach (var r in rows)
         {
             var candidates = new List<string>();
+            var ov = r.TickerOverride?.Trim().ToUpperInvariant();
+            if (!string.IsNullOrWhiteSpace(ov))
+            {
+                // Convert TwelveData syntax TRI:TSX -> TRI.TO for Finnhub if user typed :TSX
+                if (ov.EndsWith(":TSX", StringComparison.OrdinalIgnoreCase))
+                    candidates.Add(ov[..^4] + ".TO");
+                else if (ov.EndsWith(":SIX", StringComparison.OrdinalIgnoreCase))
+                    candidates.Add(ov[..^4] + ".SW");
+                candidates.Add(ov);
+            }
 
-            // 1. Try resolving ISIN via Finnhub symbol search
-            if (!string.IsNullOrWhiteSpace(r.Isin))
+            var rawSym = r.Symbol?.Trim().ToUpperInvariant();
+            if (!string.IsNullOrWhiteSpace(rawSym))
+            {
+                var curr = CurrencyService.Normalize(r.Currency);
+                if (curr == "CAD" && !rawSym.Contains('.')) candidates.Add($"{rawSym}.TO");
+                if (curr == "CHF" && !rawSym.Contains('.')) candidates.Add($"{rawSym}.SW");
+                if (!candidates.Contains(rawSym, StringComparer.OrdinalIgnoreCase))
+                    candidates.Add(rawSym);
+            }
+
+            if (candidates.Count == 0 && !string.IsNullOrWhiteSpace(r.Isin))
             {
                 var foundSym = await SearchFinnhubSymbolAsync(r.Isin, r.Currency, apiKey);
                 if (!string.IsNullOrWhiteSpace(foundSym))
                     candidates.Add(foundSym);
             }
 
-            // 2. Also try the position's existing Symbol if different
-            var rawSym = r.Symbol?.Trim().ToUpperInvariant();
-            if (!string.IsNullOrWhiteSpace(rawSym) && !candidates.Contains(rawSym, StringComparer.OrdinalIgnoreCase))
-                candidates.Add(rawSym);
-
             decimal quote = 0m;
             string matchedSymbol = string.Empty;
+            string? lastErr = null;
 
-            foreach (var sym in candidates)
+            foreach (var sym in candidates.Distinct(StringComparer.OrdinalIgnoreCase))
             {
-                quote = await FetchFinnhubQuoteAsync(sym, apiKey);
-                if (quote > 0m)
+                var (q, err) = await FetchFinnhubQuoteAsync(sym, apiKey);
+                if (q > 0m)
                 {
+                    quote = q;
                     matchedSymbol = sym;
                     break;
                 }
+                if (!string.IsNullOrWhiteSpace(err)) lastErr = err;
             }
 
             if (quote > 0m)
@@ -582,6 +607,8 @@ public class SecurityPriceService
             }
             else
             {
+                if (!string.IsNullOrWhiteSpace(lastErr))
+                    r.Status = $"Finnhub : {lastErr}";
                 unresolved.Add(r);
             }
         }
@@ -619,6 +646,7 @@ public class SecurityPriceService
             var preferred = curr switch
             {
                 "USD" => symbols.FirstOrDefault(s => !s.Contains('.')),
+                "CAD" => symbols.FirstOrDefault(s => s.EndsWith(".TO", StringComparison.OrdinalIgnoreCase)),
                 "CHF" => symbols.FirstOrDefault(s => s.EndsWith(".SW", StringComparison.OrdinalIgnoreCase)),
                 "EUR" => symbols.FirstOrDefault(s => s.EndsWith(".PA", StringComparison.OrdinalIgnoreCase)
                                                   || s.EndsWith(".DE", StringComparison.OrdinalIgnoreCase)
@@ -636,36 +664,44 @@ public class SecurityPriceService
         }
     }
 
-    private async Task<decimal> FetchFinnhubQuoteAsync(string symbol, string apiKey)
+    private async Task<(decimal Price, string? Error)> FetchFinnhubQuoteAsync(string symbol, string apiKey)
     {
         try
         {
             var url = $"https://finnhub.io/api/v1/quote?symbol={Uri.EscapeDataString(symbol)}&token={Uri.EscapeDataString(apiKey)}";
             using var resp = await _http.GetAsync(url);
-            if (!resp.IsSuccessStatusCode) return 0m;
+            if (!resp.IsSuccessStatusCode)
+            {
+                if ((int)resp.StatusCode == 403) return (0m, "Accès refusé (place non incluse en gratuit)");
+                if ((int)resp.StatusCode == 401) return (0m, "Clé API invalide");
+                if ((int)resp.StatusCode == 429) return (0m, "Quota dépassé");
+                return (0m, $"HTTP {(int)resp.StatusCode}");
+            }
 
             var body = await resp.Content.ReadAsStringAsync();
             using var doc = JsonDocument.Parse(body);
 
-            // 'c' = current price, 'pc' = previous close
             if (doc.RootElement.TryGetProperty("c", out var cEl)
                 && cEl.ValueKind == JsonValueKind.Number
                 && cEl.TryGetDecimal(out var cVal)
                 && cVal > 0m)
             {
-                return cVal;
+                return (cVal, null);
             }
             if (doc.RootElement.TryGetProperty("pc", out var pcEl)
                 && pcEl.ValueKind == JsonValueKind.Number
                 && pcEl.TryGetDecimal(out var pcVal)
                 && pcVal > 0m)
             {
-                return pcVal;
+                return (pcVal, null);
             }
         }
-        catch { }
+        catch (Exception ex)
+        {
+            return (0m, ex.Message);
+        }
 
-        return 0m;
+        return (0m, null);
     }
 
     /// <summary>
@@ -684,58 +720,85 @@ public class SecurityPriceService
         {
             decimal price = 0m;
             string matchedSymbol = string.Empty;
+            string? lastErr = null;
 
             if (r.Kind == TrackedAssetKind.Bitcoin)
             {
                 var curr = CurrencyService.Normalize(r.Currency);
-                var directSym = $"BTC/{curr}";
-                price = await FetchTwelveDataPriceAsync(directSym, apiKey);
+                var directSym = !string.IsNullOrWhiteSpace(r.TickerOverride) ? r.TickerOverride.Trim() : $"BTC/{curr}";
+                (price, lastErr) = await FetchTwelveDataPriceAsync(directSym, apiKey);
                 if (price > 0m)
                 {
                     matchedSymbol = directSym;
                 }
                 else
                 {
-                    var usd = await FetchTwelveDataPriceAsync("BTC/USD", apiKey);
+                    var (usd, err2) = await FetchTwelveDataPriceAsync("BTC/USD", apiKey);
                     if (usd > 0m)
                     {
                         price = _currency.Convert(usd, "USD", curr, rates);
                         matchedSymbol = "BTC/USD";
                     }
+                    else if (!string.IsNullOrWhiteSpace(err2)) lastErr = err2;
                 }
             }
             else if (r.Kind == TrackedAssetKind.Gold)
             {
                 var curr = CurrencyService.Normalize(r.Currency);
-                var ozUsd = await FetchTwelveDataPriceAsync("XAU/USD", apiKey);
+                var (ozUsd, err) = await FetchTwelveDataPriceAsync("XAU/USD", apiKey);
                 if (ozUsd > 0m)
                 {
                     var ozInCurr = _currency.Convert(ozUsd, "USD", curr, rates);
                     price = ozInCurr * (r.GramsPerUnit / TroyOunceGrams);
                     matchedSymbol = "XAU/USD";
                 }
+                else lastErr = err;
             }
             else
             {
                 var candidates = new List<string>();
-                if (!string.IsNullOrWhiteSpace(r.Isin))
+                var ov = r.TickerOverride?.Trim().ToUpperInvariant();
+                if (!string.IsNullOrWhiteSpace(ov))
                 {
-                    var foundSym = await SearchTwelveDataSymbolAsync(r.Isin, r.Currency, apiKey);
+                    // Accept both TRI:TSX and TRI.TO
+                    if (ov.EndsWith(".TO", StringComparison.OrdinalIgnoreCase))
+                        candidates.Add(ov[..^3] + ":TSX");
+                    else if (ov.EndsWith(".SW", StringComparison.OrdinalIgnoreCase))
+                        candidates.Add(ov[..^3] + ":SIX");
+                    candidates.Add(ov);
+                }
+
+                var rawSym = r.Symbol?.Trim().ToUpperInvariant();
+                var curr = CurrencyService.Normalize(r.Currency);
+                if (!string.IsNullOrWhiteSpace(rawSym))
+                {
+                    if (!rawSym.Contains(':'))
+                    {
+                        if (curr == "CAD") candidates.Add($"{rawSym}:TSX");
+                        else if (curr == "CHF") candidates.Add($"{rawSym}:SIX");
+                        else if (curr == "GBP") candidates.Add($"{rawSym}:LSE");
+                    }
+                    candidates.Add(rawSym);
+                }
+
+                // Only call Twelve Data symbol_search with Symbol or Name (Twelve Data does NOT index ISINs)
+                if (candidates.Count == 0 && !string.IsNullOrWhiteSpace(r.Name))
+                {
+                    var foundSym = await SearchTwelveDataSymbolAsync(r.Name, r.Currency, apiKey);
                     if (!string.IsNullOrWhiteSpace(foundSym))
                         candidates.Add(foundSym);
                 }
-                var rawSym = r.Symbol?.Trim().ToUpperInvariant();
-                if (!string.IsNullOrWhiteSpace(rawSym) && !candidates.Contains(rawSym, StringComparer.OrdinalIgnoreCase))
-                    candidates.Add(rawSym);
 
-                foreach (var sym in candidates)
+                foreach (var sym in candidates.Distinct(StringComparer.OrdinalIgnoreCase))
                 {
-                    price = await FetchTwelveDataPriceAsync(sym, apiKey);
-                    if (price > 0m)
+                    var (pVal, err) = await FetchTwelveDataPriceAsync(sym, apiKey);
+                    if (pVal > 0m)
                     {
+                        price = pVal;
                         matchedSymbol = sym;
                         break;
                     }
+                    if (!string.IsNullOrWhiteSpace(err)) lastErr = err;
                 }
             }
 
@@ -748,6 +811,8 @@ public class SecurityPriceService
             }
             else
             {
+                if (!string.IsNullOrWhiteSpace(lastErr))
+                    r.Status = $"Twelve Data : {lastErr}";
                 unresolved.Add(r);
             }
         }
@@ -792,26 +857,36 @@ public class SecurityPriceService
         }
     }
 
-    private async Task<decimal> FetchTwelveDataPriceAsync(string symbol, string apiKey)
+    private async Task<(decimal Price, string? Error)> FetchTwelveDataPriceAsync(string symbol, string apiKey)
     {
         try
         {
             var url = $"https://api.twelvedata.com/price?symbol={Uri.EscapeDataString(symbol)}&apikey={Uri.EscapeDataString(apiKey)}";
             using var resp = await _http.GetAsync(url);
-            if (!resp.IsSuccessStatusCode) return 0m;
-
             var body = await resp.Content.ReadAsStringAsync();
+            if (!resp.IsSuccessStatusCode)
+                return (0m, $"HTTP {(int)resp.StatusCode}");
+
             using var doc = JsonDocument.Parse(body);
+            if (doc.RootElement.TryGetProperty("status", out var st) && st.GetString() == "error")
+            {
+                var msg = doc.RootElement.TryGetProperty("message", out var mEl) ? mEl.GetString() : "Erreur";
+                if (msg is not null && msg.Length > 70) msg = msg[..70] + "…";
+                return (0m, msg);
+            }
             if (doc.RootElement.TryGetProperty("price", out var pEl))
             {
                 if (pEl.ValueKind == JsonValueKind.Number && pEl.TryGetDecimal(out var d))
-                    return d;
+                    return (d, null);
                 if (pEl.ValueKind == JsonValueKind.String)
-                    return StatementScannerService.ParseFlexibleDecimal(pEl.GetString());
+                    return (StatementScannerService.ParseFlexibleDecimal(pEl.GetString()), null);
             }
         }
-        catch { }
-        return 0m;
+        catch (Exception ex)
+        {
+            return (0m, ex.Message);
+        }
+        return (0m, null);
     }
 
     private async Task<(int UpdatedCount, string SummaryMessage)> FetchViaGeminiSearchAsync(
@@ -824,24 +899,25 @@ public class SecurityPriceService
         var listBuilder = new StringBuilder();
         foreach (var r in rows)
         {
-            listBuilder.AppendLine($"- ISIN: {r.Isin} | Symbole: {r.Symbol} | Nom: {r.Name} | Devise attendue: {r.Currency}");
+            var tickerHint = !string.IsNullOrWhiteSpace(r.TickerOverride) ? r.TickerOverride.Trim() : r.Symbol;
+            listBuilder.AppendLine($"- KEY: {r.Key} | Ticker/Place: {tickerHint} | ISIN: {r.Isin} | Nom: {r.Name} | Devise attendue: {r.Currency}");
         }
 
         var prompt = $$"""
-            Recherche le dernier cours de marché (prix unitaire de clôture ou actuel) pour chacun des titres financiers suivants, dans la devise attendue.
-            Titres :
+            Recherche le dernier cours de marché (prix unitaire de clôture ou actuel) pour chacun des instruments financiers suivants, dans la devise attendue et sur la place boursière indiquée dans Ticker/Place (ex: TRI:TSX = Toronto Stock Exchange en CAD, NESN:SIX = SIX Swiss Exchange en CHF).
+            Instruments :
             {{listBuilder}}
 
             Réponds UNIQUEMENT par un objet JSON valide (sans texte autour, sans bloc markdown) au format exact :
             {
               "prices": [
-                { "isin": "CH0038863350", "price": 89.20, "currency": "CHF", "found": true }
+                { "key": "ISIN:CA8849038085", "isin": "CA8849038085", "symbol": "TRI:TSX", "price": 245.50, "currency": "CAD", "found": true }
               ]
             }
             Règles strictes :
-            - Si tu ne trouves pas de cours fiable pour un ISIN, mets "found": false et "price": null.
-            - Ne devine jamais un prix.
-            - Utilise le point décimal standard JSON.
+            - Recopie exactement la valeur "key" fournie pour chaque instrument.
+            - Si tu ne trouves pas de cours fiable, mets "found": false et "price": null.
+            - Ne devine jamais un prix. Utilise le point décimal standard JSON.
             """;
 
         var payload = new
@@ -865,7 +941,22 @@ public class SecurityPriceService
         var body = await resp.Content.ReadAsStringAsync();
 
         if (!resp.IsSuccessStatusCode)
-            throw new InvalidOperationException($"HTTP {(int)resp.StatusCode}");
+        {
+            string detail = $"HTTP {(int)resp.StatusCode}";
+            try
+            {
+                using var errDoc = JsonDocument.Parse(body);
+                if (errDoc.RootElement.TryGetProperty("error", out var errObj)
+                    && errObj.TryGetProperty("message", out var msgEl))
+                {
+                    var m = msgEl.GetString();
+                    if (!string.IsNullOrWhiteSpace(m))
+                        detail = m.Length > 80 ? m[..80] + "…" : m;
+                }
+            }
+            catch { }
+            throw new InvalidOperationException(detail);
+        }
 
         using var doc = JsonDocument.Parse(body);
         var textParts = doc.RootElement
@@ -886,9 +977,8 @@ public class SecurityPriceService
             {
                 foreach (var item in arr.EnumerateArray())
                 {
-                    var isin = item.TryGetProperty("isin", out var iEl) ? iEl.GetString()?.Trim().ToUpperInvariant() : null;
                     var found = !item.TryGetProperty("found", out var fEl) || fEl.ValueKind != JsonValueKind.False;
-                    if (string.IsNullOrWhiteSpace(isin) || !found) continue;
+                    if (!found) continue;
 
                     decimal price = 0m;
                     if (item.TryGetProperty("price", out var pEl))
@@ -898,9 +988,14 @@ public class SecurityPriceService
                         else if (pEl.ValueKind == JsonValueKind.String)
                             price = StatementScannerService.ParseFlexibleDecimal(pEl.GetString());
                     }
+                    if (price <= 0m) continue;
 
-                    if (price > 0m)
-                        foundPrices[isin] = price;
+                    if (item.TryGetProperty("key", out var kEl) && !string.IsNullOrWhiteSpace(kEl.GetString()))
+                        foundPrices[kEl.GetString()!.Trim()] = price;
+                    if (item.TryGetProperty("isin", out var iEl) && !string.IsNullOrWhiteSpace(iEl.GetString()))
+                        foundPrices[iEl.GetString()!.Trim().ToUpperInvariant()] = price;
+                    if (item.TryGetProperty("symbol", out var sEl) && !string.IsNullOrWhiteSpace(sEl.GetString()))
+                        foundPrices[sEl.GetString()!.Trim().ToUpperInvariant()] = price;
                 }
             }
         }
@@ -908,18 +1003,27 @@ public class SecurityPriceService
         int updatedCount = 0;
         foreach (var r in rows)
         {
-            if (foundPrices.TryGetValue(r.Isin, out var newPrice) && newPrice > 0m)
+            decimal newPrice = 0m;
+            if (!foundPrices.TryGetValue(r.Key, out newPrice)
+                && (string.IsNullOrWhiteSpace(r.Isin) || !foundPrices.TryGetValue(r.Isin, out newPrice))
+                && (string.IsNullOrWhiteSpace(r.TickerOverride) || !foundPrices.TryGetValue(r.TickerOverride.Trim(), out newPrice))
+                && (string.IsNullOrWhiteSpace(r.Symbol) || !foundPrices.TryGetValue(r.Symbol.Trim(), out newPrice)))
+            {
+                newPrice = 0m;
+            }
+
+            if (newPrice > 0m)
             {
                 r.NewPrice = newPrice;
                 r.Updated = newPrice != r.PreviousPrice;
-                r.Status = r.Updated ? "Nouveau cours trouvé" : "Inchangé";
+                r.Status = r.Updated ? "Gemini ✓" : "Gemini inchangé";
                 if (r.Updated) updatedCount++;
             }
             else
             {
                 r.NewPrice = r.PreviousPrice;
                 r.Updated = false;
-                r.Status = "Non trouvé (précédent conservé)";
+                r.Status = "Gemini : non trouvé (précédent conservé)";
             }
         }
 

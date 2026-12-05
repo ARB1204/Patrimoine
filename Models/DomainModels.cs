@@ -129,6 +129,7 @@ public class AppSettings
     public string FinnhubApiKey { get; set; } = string.Empty;
     public string TwelveDataApiKey { get; set; } = string.Empty;
     public Dictionary<string, string> InstrumentPriceSources { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, string> InstrumentTickers { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public string Theme { get; set; } = "auto"; // auto, light, dark
     public DateTimeOffset? LastSyncAt { get; set; }
     public string LastSyncFileName { get; set; } = string.Empty;
