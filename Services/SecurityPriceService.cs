@@ -861,7 +861,20 @@ public class SecurityPriceService
     {
         try
         {
-            var url = $"https://api.twelvedata.com/price?symbol={Uri.EscapeDataString(symbol)}&apikey={Uri.EscapeDataString(apiKey)}";
+            string query;
+            var colonIdx = symbol.IndexOf(':');
+            if (colonIdx > 0 && colonIdx < symbol.Length - 1)
+            {
+                var symPart = symbol[..colonIdx].Trim();
+                var exchPart = symbol[(colonIdx + 1)..].Trim();
+                query = $"symbol={Uri.EscapeDataString(symPart)}&exchange={Uri.EscapeDataString(exchPart)}";
+            }
+            else
+            {
+                query = $"symbol={Uri.EscapeDataString(symbol)}";
+            }
+
+            var url = $"https://api.twelvedata.com/price?{query}&apikey={Uri.EscapeDataString(apiKey)}";
             using var resp = await _http.GetAsync(url);
             var body = await resp.Content.ReadAsStringAsync();
             if (!resp.IsSuccessStatusCode)
@@ -871,7 +884,7 @@ public class SecurityPriceService
             if (doc.RootElement.TryGetProperty("status", out var st) && st.GetString() == "error")
             {
                 var msg = doc.RootElement.TryGetProperty("message", out var mEl) ? mEl.GetString() : "Erreur";
-                if (msg is not null && msg.Length > 70) msg = msg[..70] + "…";
+                if (msg is not null && msg.Length > 75) msg = msg[..75] + "…";
                 return (0m, msg);
             }
             if (doc.RootElement.TryGetProperty("price", out var pEl))
