@@ -1,0 +1,161 @@
+@inject VaultStateService VaultState
+
+@{
+    var types = VaultState.Vault.AccountTypes;
+}
+
+<p style="font-size:13px; color:var(--text-muted); margin-top:0;">
+    Personnalisez les libellés, couleurs, nature (Actif ou Dette / Passif) et <strong>classe d'actifs</strong> associée à chaque type de compte (utilisée dans le graphique « Par classe d'actifs » pour les soldes hors positions titres).
+</p>
+
+<div class="table-wrap" style="margin-bottom:14px;">
+    <table class="data-table">
+        <thead>
+            <tr>
+                <th style="width:54px;">Couleur</th>
+                <th>Nom du type de compte</th>
+                <th>Nature</th>
+                <th>Classe d'actifs</th>
+                <th class="num">Comptes</th>
+                <th class="num">Actions</th>
+            </tr>
+        </thead>
+        <tbody>
+            @foreach (var t in types)
+            {
+                var def = t;
+                var usageCount = VaultState.Vault.Accounts.Count(a => a.EffectiveTypeId == def.Id);
+                <tr>
+                    <td>
+                        <input class="input" type="color" value="@def.Color"
+                               @onchange="e => UpdateColor(def, e.Value?.ToString())"
+                               style="width:42px; height:34px; padding:3px;" />
+                    </td>
+                    <td>
+                        <input class="input" value="@def.Name"
+                               @onchange="e => UpdateName(def, e.Value?.ToString())"
+                               placeholder="Nom du type" style="min-width:140px;" />
+                    </td>
+                    <td>
+                        <select class="input" value="@(def.IsDebt ? "debt" : "asset")"
+                                @onchange="e => UpdateNature(def, e.Value?.ToString())"
+                                style="min-width:130px;">
+                            <option value="asset">Actif (+)</option>
+                            <option value="debt">Dette / Passif (-)</option>
+                        </select>
+                    </td>
+                    <td>
+                        <select class="input" value="@def.EffectiveAssetClass"
+                                @onchange="e => UpdateAssetClass(def, e.Value?.ToString())"
+                                style="min-width:140px;">
+                            @foreach (var ac in Enum.GetValues<AssetClass>())
+                            {
+                                <option value="@ac">@DisplayLabels.AssetClassLabel(ac)</option>
+                            }
+                        </select>
+                    </td>
+                    <td class="num" style="color:var(--text-muted);">@usageCount</td>
+                    <td class="num">
+                        <button class="btn btn-danger btn-sm"
+                                disabled="@(types.Count <= 1)"
+                                title="@(usageCount > 0 ? "Les comptes liés seront réassignés à un autre type" : "Supprimer ce type")"
+                                @onclick="() => DeleteType(def.Id)">
+                            Suppr.
+                        </button>
+                    </td>
+                </tr>
+            }
+        </tbody>
+    </table>
+</div>
+
+<div style="background:var(--surface-2); padding:12px 14px; border-radius:12px; border:1px solid var(--border);">
+    <div style="font-size:12.5px; font-weight:700; margin-bottom:8px;">+ Ajouter un type de compte personnalisé</div>
+    <div class="form-grid" style="align-items:end;">
+        <div class="field">
+            <label>Nom</label>
+            <input class="input" @bind="_newName" placeholder="Ex: 2e pilier / LPP, Or physique" />
+        </div>
+        <div class="field">
+            <label>Nature</label>
+            <select class="input" @bind="_newIsDebtStr">
+                <option value="asset">Actif (+)</option>
+                <option value="debt">Dette / Passif (-)</option>
+            </select>
+        </div>
+        <div class="field">
+            <label>Classe d'actifs</label>
+            <select class="input" @bind="_newAssetClass">
+                @foreach (var ac in Enum.GetValues<AssetClass>())
+                {
+                    <option value="@ac">@DisplayLabels.AssetClassLabel(ac)</option>
+                }
+            </select>
+        </div>
+        <div class="field">
+            <label>Couleur</label>
+            <input class="input" type="color" @bind="_newColor" style="height:39px; padding:4px;" />
+        </div>
+        <div>
+            <button class="btn btn-primary" style="width:100%;" disabled="@string.IsNullOrWhiteSpace(_newName)" @onclick="AddType">
+                + Ajouter
+            </button>
+        </div>
+    </div>
+</div>
+
+@code {
+    private string _newName = string.Empty;
+    private string _newColor = "#AF52DE";
+    private string _newIsDebtStr = "asset";
+    private AssetClass _newAssetClass = AssetClass.Cash;
+
+    private async Task UpdateName(AccountTypeDefinition def, string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return;
+        def.Name = name.Trim();
+        await VaultState.SaveAccountTypeAsync(def);
+    }
+
+    private async Task UpdateColor(AccountTypeDefinition def, string? color)
+    {
+        if (string.IsNullOrWhiteSpace(color)) return;
+        def.Color = color;
+        await VaultState.SaveAccountTypeAsync(def);
+    }
+
+    private async Task UpdateNature(AccountTypeDefinition def, string? val)
+    {
+        def.IsDebt = val == "debt";
+        await VaultState.SaveAccountTypeAsync(def);
+    }
+
+    private async Task UpdateAssetClass(AccountTypeDefinition def, string? val)
+    {
+        if (Enum.TryParse<AssetClass>(val, out var parsed))
+        {
+            def.DefaultAssetClass = parsed;
+            await VaultState.SaveAccountTypeAsync(def);
+        }
+    }
+
+    private async Task AddType()
+    {
+        if (string.IsNullOrWhiteSpace(_newName)) return;
+        var def = new AccountTypeDefinition
+        {
+            Id = Guid.NewGuid().ToString("N"),
+            Name = _newName.Trim(),
+            Color = _newColor,
+            IsDebt = _newIsDebtStr == "debt",
+            DefaultAssetClass = _newAssetClass
+        };
+        await VaultState.SaveAccountTypeAsync(def);
+        _newName = string.Empty;
+    }
+
+    private async Task DeleteType(string id)
+    {
+        await VaultState.DeleteAccountTypeAsync(id);
+    }
+}

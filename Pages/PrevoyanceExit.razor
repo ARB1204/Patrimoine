@@ -1,0 +1,619 @@
+@page "/prevoyance-exit"
+@using System.Globalization
+@inject VaultStateService VaultState
+@inject PortfolioAnalyticsService Analytics
+@inject CurrencyService Currency
+
+<PageTitle>Prévoyance Exit — Simulation 2e Pilier (Genève)</PageTitle>
+
+@{
+    var s = _sim;
+    var capPct = Math.Clamp(s.CapitalWithdrawPercent, 0m, 100m);
+    var rentePct = 100m - capPct;
+
+    var scen100Rente = EvaluateScenario("100 % Rente", 0m, s);
+    var scenMix = EvaluateScenario($"Mix {capPct:0}% Cap. / {rentePct:0}% Rente", capPct, s);
+    var scen100Cap = EvaluateScenario("100 % Capital", 100m, s);
+    var scenarios = new[] { scen100Rente, scenMix, scen100Cap };
+
+    var taxSingleTranche = ComputeGenevaCapitalTax(scenMix.GrossCapital, s.IsMarried, 1, s.CustomCapitalTaxRateOverride);
+    var splittingSaving = Math.Max(0m, taxSingleTranche - scenMix.CapitalExitTax);
+
+    var maxTaxOrResidual = Math.Max(1m, scenarios.Max(x => Math.Max(x.TotalCumulativeTax, x.ResidualCapitalAtHorizon)));
+}
+
+<div class="page-header">
+    <div>
+        <h1 class="page-title">Prévoyance Exit (2e Pilier · Genève)</h1>
+        <p class="page-subtitle">Simulez la répartition Rente / Capital LPP, le besoin net mensuel (avec 1er pilier AVS) et la fiscalité genevoise (sortie capital, revenu et ISF)</p>
+    </div>
+    <div class="btn-row">
+        <button class="btn btn-primary" @onclick="SaveSimulation">💾 Enregistrer la simulation</button>
+    </div>
+</div>
+
+@if (!string.IsNullOrWhiteSpace(_statusMsg))
+{
+    <div class="alert alert-success">@_statusMsg</div>
+}
+
+<div class="grid-kpi">
+    <div class="kpi-card hero">
+        <div class="kpi-label">Revenu mensuel net (Mix @capPct.ToString("0", CultureInfo.InvariantCulture)% cap.)</div>
+        <div class="kpi-value">@DisplayLabels.FormatMoney(scenMix.MonthlyNetRecurring, "CHF")</div>
+        <div class="kpi-sub">
+            Besoin : @DisplayLabels.FormatMoney(s.TargetMonthlyNetNeed, "CHF") ·
+            @if (scenMix.MonthlyGapToNeed > 0m)
+            {
+                <span>Complément capital : @DisplayLabels.FormatCompactMoney(scenMix.MonthlyGapToNeed, "CHF")/mois</span>
+            }
+            else
+            {
+                <span>Excédent : +@DisplayLabels.FormatCompactMoney(-scenMix.MonthlyGapToNeed, "CHF")/mois</span>
+            }
+        </div>
+    </div>
+
+    <div class="kpi-card">
+        <div class="kpi-label">Coût sortie capital (Genève)</div>
+        <div class="kpi-value neg">@DisplayLabels.FormatMoney(-scenMix.CapitalExitTax, "CHF")</div>
+        <div class="kpi-sub">
+            Taux effectif : @scenMix.CapitalTaxEffectiveRate.ToString("0.00", CultureInfo.InvariantCulture)%
+            @if (splittingSaving > 0m)
+            {
+                <span> · Économie échel. : @DisplayLabels.FormatCompactMoney(splittingSaving, "CHF")</span>
+            }
+        </div>
+    </div>
+
+    <div class="kpi-card">
+        <div class="kpi-label">Impôt revenu + ISF (an 1 · GE)</div>
+        <div class="kpi-value neg">@DisplayLabels.FormatMoney(-(scenMix.AnnualIncomeTax + scenMix.Year1LppWealthTax), "CHF")</div>
+        <div class="kpi-sub">
+            Revenu : @DisplayLabels.FormatCompactMoney(scenMix.AnnualIncomeTax, "CHF") (@scenMix.IncomeTaxEffectiveRate.ToString("0.0", CultureInfo.InvariantCulture)%) ·
+            ISF LPP : @DisplayLabels.FormatCompactMoney(scenMix.Year1LppWealthTax, "CHF")/an
+        </div>
+    </div>
+
+    <div class="kpi-card">
+        <div class="kpi-label">Capital net &amp; résiduel (@s.RetirementHorizonYears ans)</div>
+        <div class="kpi-value pos">@DisplayLabels.FormatMoney(scenMix.NetCapitalAfterTax, "CHF")</div>
+        <div class="kpi-sub">
+            Résiduel à @s.RetirementHorizonYears ans : @DisplayLabels.FormatCompactMoney(scenMix.ResidualCapitalAtHorizon, "CHF") · @scenMix.CapitalDurationLabel
+        </div>
+    </div>
+</div>
+
+@* --- Paramètres de simulation --- *@
+<div class="grid-2">
+    <div class="card">
+        <div class="card-title">🏛️ 2e Pilier (LPP) &amp; Répartition Rente / Capital</div>
+
+        <div class="field" style="margin-bottom:14px;">
+            <label>
+                Répartition du 2e pilier :
+                <strong>@capPct.ToString("0", CultureInfo.InvariantCulture)% Capital (@DisplayLabels.FormatCompactMoney(scenMix.GrossCapital, "CHF"))</strong>
+                / <strong>@rentePct.ToString("0", CultureInfo.InvariantCulture)% Rente (@DisplayLabels.FormatCompactMoney(scenMix.AnnualLppRente / 12m, "CHF")/mois brut)</strong>
+            </label>
+            <div style="display:flex; gap:10px; align-items:center;">
+                <input type="range" min="0" max="100" step="5" @bind="s.CapitalWithdrawPercent" @bind:event="oninput" style="flex:1;" />
+                <input class="input num" type="number" min="0" max="100" step="1" @bind="s.CapitalWithdrawPercent" style="width:80px;" />
+            </div>
+        </div>
+
+        <div class="form-grid">
+            <div class="field">
+                <label>Avoir total 2e pilier LPP (CHF)</label>
+                <input class="input" type="number" step="10000" @bind="s.LppTotalCapital" />
+            </div>
+            <div class="field">
+                <label>Taux de conversion LPP (%)</label>
+                <input class="input" type="number" step="0.1" @bind="s.ConversionRatePercent" />
+            </div>
+            <div class="field">
+                <label>Échelonnement du retrait capital</label>
+                <select class="input" @bind="s.CapitalWithdrawTranches">
+                    <option value="1">1 année fiscale (retrait unique)</option>
+                    <option value="2">2 années fiscales (retraite partielle)</option>
+                    <option value="3">3 années fiscales (échelonné)</option>
+                </select>
+            </div>
+            <div class="field">
+                <label>Rendement net annuel du capital (%)</label>
+                <input class="input" type="number" step="0.25" @bind="s.CapitalNetYieldPercent" />
+            </div>
+        </div>
+    </div>
+
+    <div class="card">
+        <div class="card-title">
+            <span>💰 Besoin mensuel, 1er Pilier &amp; Fiscalité Genève</span>
+            <div class="btn-row">
+                <button type="button" class="btn btn-secondary btn-sm" @onclick="FillPassiveIncome" title="Reprendre vos revenus passifs estimés depuis vos comptes et positions">
+                    ↻ Revenus passifs
+                </button>
+                <button type="button" class="btn btn-secondary btn-sm" @onclick="FillCurrentNetWorth">
+                    ↻ Fortune actuelle
+                </button>
+            </div>
+        </div>
+        <div class="form-grid">
+            <div class="field">
+                <label>Besoin net mensuel à la retraite (CHF)</label>
+                <input class="input" type="number" step="100" @bind="s.TargetMonthlyNetNeed" />
+            </div>
+            <div class="field">
+                <label>Rente 1er pilier AVS mensuelle brute (CHF)</label>
+                <input class="input" type="number" step="50" @bind="s.AvsMonthlyGross" />
+            </div>
+            <div class="field">
+                <label>Autres revenus annuels imposables (CHF)</label>
+                <input class="input" type="number" step="1000" @bind="s.OtherAnnualIncome" />
+            </div>
+            <div class="field">
+                <label>Fortune imposable hors LPP — base ISF (CHF)</label>
+                <input class="input" type="number" step="10000" @bind="s.ExistingTaxableWealth" />
+            </div>
+            <div class="field">
+                <label>Statut fiscal (Genève ICC + IFD)</label>
+                <select class="input" value="@(s.IsMarried ? "married" : "single")" @onchange='e => s.IsMarried = e.Value?.ToString() == "married"'>
+                    <option value="married">Marié / Partenariat (splitting GE 2.0)</option>
+                    <option value="single">Célibataire / Seul</option>
+                </select>
+            </div>
+            <div class="field">
+                <label>Horizon de retraite (années)</label>
+                <input class="input" type="number" min="5" max="45" step="1" @bind="s.RetirementHorizonYears" />
+            </div>
+            <div class="field">
+                <label>Forcer taux impôt revenu (%) — opt.</label>
+                <input class="input" type="number" step="0.5" @bind="s.CustomIncomeTaxRateOverride" placeholder="Auto barème GE" />
+            </div>
+            <div class="field">
+                <label>Forcer taux ISF Genève (%) — opt.</label>
+                <input class="input" type="number" step="0.05" @bind="s.CustomWealthTaxRateOverride" placeholder="Auto barème LIPP 59" />
+            </div>
+            <div class="field">
+                <label>Centimes communaux GE (Ville = 45.5)</label>
+                <input class="input" type="number" step="0.5" @bind="s.GenevaCommunalCentimes" />
+            </div>
+        </div>
+    </div>
+</div>
+
+@* --- Graphique comparatif SVG : Coût fiscal cumulé (Sortie + Revenu + ISF) vs Capital résiduel --- *@
+<div class="card" style="margin-bottom:18px;">
+    <div class="card-title">
+        <span>Comparatif visuel sur @s.RetirementHorizonYears ans : Impôts cumulés (Genève) vs Capital résiduel</span>
+        <div style="display:flex; gap:12px; font-size:12px; font-weight:500; flex-wrap:wrap;">
+            <span><span class="dot" style="background:#FF9500;"></span> Sortie capital</span>
+            <span><span class="dot" style="background:#AF52DE;"></span> ISF Genève (LPP)</span>
+            <span><span class="dot" style="background:#FF3B30;"></span> Impôts revenu</span>
+            <span><span class="dot" style="background:#34C759;"></span> Capital résiduel</span>
+        </div>
+    </div>
+    @{
+        const double svgW = 760;
+        const double svgH = 240;
+        const double padL = 78;
+        const double padR = 20;
+        const double padT = 24;
+        const double padB = 36;
+        var chartW = svgW - padL - padR;
+        var chartH = svgH - padT - padB;
+        var groupW = chartW / scenarios.Length;
+        var barW = Math.Min(54, groupW * 0.24);
+    }
+    <svg viewBox="0 0 @svgW @svgH" style="width:100%; height:auto; display:block; overflow:visible;" role="img" aria-label="Comparatif fiscalité Genève et capital résiduel">
+        @for (int g = 0; g <= 3; g++)
+        {
+            var gy = padT + (chartH * g / 3.0);
+            var gVal = maxTaxOrResidual * (decimal)(3 - g) / 3m;
+            <line x1="@padL" y1="@F(gy)" x2="@(svgW - padR)" y2="@F(gy)" stroke="var(--border)" stroke-width="1" stroke-dasharray="3 3" />
+            @((MarkupString)$"<text x=\"{padL - 8}\" y=\"{F(gy + 4)}\" text-anchor=\"end\" font-size=\"11\" fill=\"var(--text-muted)\">{DisplayLabels.FormatCompactMoney(gVal, "CHF")}</text>")
+        }
+
+        @for (int i = 0; i < scenarios.Length; i++)
+        {
+            var sc = scenarios[i];
+            var cx = padL + groupW * i + groupW / 2.0;
+
+            var hIncTax = (double)((sc.AnnualIncomeTax * s.RetirementHorizonYears) / maxTaxOrResidual) * chartH;
+            var hIsfTax = (double)(sc.CumulativeLppWealthTax / maxTaxOrResidual) * chartH;
+            var hCapTax = (double)(sc.CapitalExitTax / maxTaxOrResidual) * chartH;
+
+            var xTax = cx - barW - 5;
+            var yIncTax = padT + chartH - hIncTax;
+            var yIsfTax = yIncTax - hIsfTax;
+            var yCapTax = yIsfTax - hCapTax;
+            var topTaxY = Math.Min(yCapTax, Math.Min(yIsfTax, yIncTax));
+
+            var hRes = Math.Max(2, (double)(sc.ResidualCapitalAtHorizon / maxTaxOrResidual) * chartH);
+            var xRes = cx + 5;
+            var yRes = padT + chartH - hRes;
+
+            if (hIncTax > 1)
+            {
+                <rect x="@F(xTax)" y="@F(yIncTax)" width="@F(barW)" height="@F(hIncTax)" rx="4" fill="#FF3B30" opacity="0.88" />
+            }
+            if (hIsfTax > 1)
+            {
+                <rect x="@F(xTax)" y="@F(yIsfTax)" width="@F(barW)" height="@F(hIsfTax)" rx="4" fill="#AF52DE" opacity="0.92" />
+            }
+            if (hCapTax > 1)
+            {
+                <rect x="@F(xTax)" y="@F(yCapTax)" width="@F(barW)" height="@F(hCapTax)" rx="4" fill="#FF9500" opacity="0.95" />
+            }
+            @((MarkupString)$"<text x=\"{F(xTax + barW / 2)}\" y=\"{F(topTaxY - 6)}\" text-anchor=\"middle\" font-size=\"10\" font-weight=\"700\" fill=\"var(--red)\">{DisplayLabels.FormatCompactMoney(sc.TotalCumulativeTax, "CHF")}</text>")
+
+            <rect x="@F(xRes)" y="@F(yRes)" width="@F(barW)" height="@F(hRes)" rx="5" fill="#34C759" opacity="0.9" />
+            @((MarkupString)$"<text x=\"{F(xRes + barW / 2)}\" y=\"{F(yRes - 6)}\" text-anchor=\"middle\" font-size=\"10\" font-weight=\"700\" fill=\"var(--green)\">{DisplayLabels.FormatCompactMoney(sc.ResidualCapitalAtHorizon, "CHF")}</text>")
+
+            @((MarkupString)$"<text x=\"{F(cx)}\" y=\"{F(svgH - 12)}\" text-anchor=\"middle\" font-size=\"11.5\" font-weight=\"{(i == 1 ? "700" : "600")}\" fill=\"var(--text)\">{sc.Label}</text>")
+        }
+    </svg>
+</div>
+
+@* --- Tableau comparatif détaillé des 3 scénarios --- *@
+<div class="card">
+    <div class="card-title">
+        <span>Comparatif détaillé : Sortie capital, Revenu et ISF (Genève)</span>
+        <span class="badge badge-neutral">Horizon @s.RetirementHorizonYears ans</span>
+    </div>
+
+    <div class="table-wrap">
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th>Indicateur (CHF)</th>
+                    <th class="num">100 % Rente</th>
+                    <th class="num" style="color:var(--accent);">Votre Mix (@capPct.ToString("0", CultureInfo.InvariantCulture)% Cap.)</th>
+                    <th class="num">100 % Capital</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>Capital LPP retiré brut</td>
+                    @foreach (var sc in scenarios) { <td class="num">@DisplayLabels.FormatMoney(sc.GrossCapital, "CHF")</td> }
+                </tr>
+                <tr>
+                    <td><strong>Impôt unique sortie capital (Genève ICC+IFD)</strong></td>
+                    @foreach (var sc in scenarios)
+                    {
+                        <td class="num neg" style="font-weight:600;">
+                            @DisplayLabels.FormatMoney(-sc.CapitalExitTax, "CHF")
+                            <span style="font-size:11px; color:var(--text-muted);"> (@sc.CapitalTaxEffectiveRate.ToString("0.0", CultureInfo.InvariantCulture)%)</span>
+                        </td>
+                    }
+                </tr>
+                <tr style="font-weight:600;">
+                    <td>Capital net disponible après impôt</td>
+                    @foreach (var sc in scenarios) { <td class="num pos">@DisplayLabels.FormatMoney(sc.NetCapitalAfterTax, "CHF")</td> }
+                </tr>
+                <tr>
+                    <td>Rente 1er pilier AVS + Rente 2e pilier LPP + Autres (brut/an)</td>
+                    @foreach (var sc in scenarios) { <td class="num">@DisplayLabels.FormatMoney(sc.AnnualGrossIncome, "CHF")</td> }
+                </tr>
+                <tr>
+                    <td><strong>Impôt annuel sur le revenu (Genève ICC+IFD)</strong></td>
+                    @foreach (var sc in scenarios)
+                    {
+                        <td class="num neg" style="font-weight:600;">
+                            @DisplayLabels.FormatMoney(-sc.AnnualIncomeTax, "CHF")
+                            <span style="font-size:11px; color:var(--text-muted);"> (@sc.IncomeTaxEffectiveRate.ToString("0.0", CultureInfo.InvariantCulture)%)</span>
+                        </td>
+                    }
+                </tr>
+                <tr>
+                    <td><strong>ISF Genève additionnel sur le capital LPP (année 1)</strong></td>
+                    @foreach (var sc in scenarios)
+                    {
+                        <td class="num @(sc.Year1LppWealthTax > 0m ? "neg" : "")" style="font-weight:600;">
+                            @DisplayLabels.FormatMoney(-sc.Year1LppWealthTax, "CHF")
+                            @if (sc.NetCapitalAfterTax > 0m)
+                            {
+                                <span style="font-size:11px; color:var(--text-muted);"> (@((sc.Year1LppWealthTax / sc.NetCapitalAfterTax * 100m).ToString("0.00", CultureInfo.InvariantCulture))%)</span>
+                            }
+                        </td>
+                    }
+                </tr>
+                <tr>
+                    <td>ISF Genève cumulé sur le capital LPP (@s.RetirementHorizonYears ans)</td>
+                    @foreach (var sc in scenarios)
+                    {
+                        <td class="num @(sc.CumulativeLppWealthTax > 0m ? "neg" : "")">
+                            @DisplayLabels.FormatMoney(-sc.CumulativeLppWealthTax, "CHF")
+                        </td>
+                    }
+                </tr>
+                <tr style="background:var(--surface-2); font-weight:700;">
+                    <td>Revenu mensuel net récurrent (après impôt revenu)</td>
+                    @foreach (var sc in scenarios) { <td class="num">@DisplayLabels.FormatMoney(sc.MonthlyNetRecurring, "CHF")</td> }
+                </tr>
+                <tr>
+                    <td>Écart mensuel vs besoin (@DisplayLabels.FormatCompactMoney(s.TargetMonthlyNetNeed, "CHF"))</td>
+                    @foreach (var sc in scenarios)
+                    {
+                        var surplus = -sc.MonthlyGapToNeed;
+                        <td class="num @(surplus >= 0m ? "pos" : "neg")" style="font-weight:600;">
+                            @DisplayLabels.FormatMoney(surplus, "CHF", showSign: true)
+                        </td>
+                    }
+                </tr>
+                <tr>
+                    <td><strong>Impôts totaux cumulés sur @s.RetirementHorizonYears ans (Sortie + Revenu + ISF LPP)</strong></td>
+                    @foreach (var sc in scenarios) { <td class="num neg" style="font-weight:700;">@DisplayLabels.FormatMoney(-sc.TotalCumulativeTax, "CHF")</td> }
+                </tr>
+                <tr>
+                    <td>Durée de couverture du capital (à @s.CapitalNetYieldPercent.ToString("0.0", CultureInfo.InvariantCulture)% net, ISF déduit)</td>
+                    @foreach (var sc in scenarios) { <td class="num">@sc.CapitalDurationLabel</td> }
+                </tr>
+                <tr style="background:var(--surface-2); font-weight:700;">
+                    <td>Patrimoine capital résiduel estimé à @s.RetirementHorizonYears ans</td>
+                    @foreach (var sc in scenarios) { <td class="num pos">@DisplayLabels.FormatMoney(sc.ResidualCapitalAtHorizon, "CHF")</td> }
+                </tr>
+            </tbody>
+        </table>
+    </div>
+
+    <p style="font-size:11.5px; color:var(--text-muted); margin:12px 0 0;">
+        ISF Genève calculé selon le barème officiel <strong>LIPP art. 58 &amp; 59</strong> : déduction sociale (~88'798 CHF célibataire / ~177'596 CHF marié), impôt de base par tranches (1,4875 ‰ à 3,825 ‰) × (1 + 47,5 % cantonal + 1 % aide à domicile + @s.GenevaCommunalCentimes.ToString("0.#", CultureInfo.InvariantCulture) % communal), plus impôt supplémentaire cantonal (0 ‰ à 1,1475 ‰ sans centimes additionnels). La rente LPP est exonérée d'ISF, contrairement au capital retiré.
+    </p>
+</div>
+
+@code {
+    private PrevoyanceExitSimulation _sim = new();
+    private string _statusMsg = string.Empty;
+
+    private sealed record ScenarioResult(
+        string Label,
+        decimal GrossCapital,
+        decimal CapitalExitTax,
+        decimal CapitalTaxEffectiveRate,
+        decimal NetCapitalAfterTax,
+        decimal AnnualAvs,
+        decimal AnnualLppRente,
+        decimal AnnualGrossIncome,
+        decimal AnnualIncomeTax,
+        decimal IncomeTaxEffectiveRate,
+        decimal Year1LppWealthTax,
+        decimal CumulativeLppWealthTax,
+        decimal MonthlyNetRecurring,
+        decimal MonthlyGapToNeed,
+        decimal TotalCumulativeTax,
+        decimal ResidualCapitalAtHorizon,
+        string CapitalDurationLabel
+    );
+
+    protected override void OnInitialized()
+    {
+        _sim = VaultState.Vault.PrevoyanceExit ?? new PrevoyanceExitSimulation();
+    }
+
+    private void FillCurrentNetWorth()
+    {
+        var nw = Analytics.GetTotalNetWorth(VaultState.Vault);
+        _sim.ExistingTaxableWealth = Math.Max(0m, Math.Round(nw, 0));
+    }
+
+    private void FillPassiveIncome()
+    {
+        var passive = Analytics.GetPassiveIncomeSummary(VaultState.Vault);
+        var chfAnnual = Currency.Convert(passive.AnnualIncomeBase, VaultState.Vault.Settings.BaseCurrency, "CHF", VaultState.Vault.ExchangeRates);
+        _sim.OtherAnnualIncome = Math.Round(chfAnnual, 0);
+        _statusMsg = $"Autres revenus alimentés depuis vos comptes/positions : {DisplayLabels.FormatMoney(_sim.OtherAnnualIncome, "CHF")}/an ({passive.Items.Count} source(s)).";
+    }
+
+    private async Task SaveSimulation()
+    {
+        VaultState.Vault.PrevoyanceExit = _sim;
+        await VaultState.PersistAsync();
+        _statusMsg = "Simulation Prévoyance Exit (avec ISF Genève) enregistrée dans votre coffre local.";
+    }
+
+    private static ScenarioResult EvaluateScenario(string label, decimal capitalPercent, PrevoyanceExitSimulation s)
+    {
+        var pct = Math.Clamp(capitalPercent, 0m, 100m);
+        var grossCapital = s.LppTotalCapital * (pct / 100m);
+        var renteCapital = s.LppTotalCapital - grossCapital;
+
+        var capTax = ComputeGenevaCapitalTax(grossCapital, s.IsMarried, s.CapitalWithdrawTranches, s.CustomCapitalTaxRateOverride);
+        var capEffRate = grossCapital > 0m ? (capTax / grossCapital) * 100m : 0m;
+        var netCapital = Math.Max(0m, grossCapital - capTax);
+
+        var annualAvs = s.AvsMonthlyGross * 12m;
+        var annualLppRente = renteCapital * (s.ConversionRatePercent / 100m);
+        var annualGrossIncome = annualAvs + annualLppRente + s.OtherAnnualIncome;
+
+        var annualIncomeTax = ComputeGenevaIncomeTax(annualGrossIncome, s.IsMarried, s.CustomIncomeTaxRateOverride);
+        var incomeEffRate = annualGrossIncome > 0m ? (annualIncomeTax / annualGrossIncome) * 100m : 0m;
+
+        var monthlyNetRecurring = (annualGrossIncome - annualIncomeTax) / 12m;
+        var monthlyGap = s.TargetMonthlyNetNeed - monthlyNetRecurring;
+
+        // Year-by-year simulation including incremental Geneva Wealth Tax (ISF) on the remaining LPP capital
+        var annualYield = s.CapitalNetYieldPercent / 100m;
+        var annualDraw = monthlyGap * 12m;
+        decimal balance = netCapital;
+        int? depletedYear = null;
+        decimal baseWealthTax = ComputeGenevaWealthTax(s.ExistingTaxableWealth, s.IsMarried, s.GenevaCommunalCentimes, s.CustomWealthTaxRateOverride);
+        decimal year1LppIsf = 0m;
+        decimal cumulativeLppIsf = 0m;
+
+        for (int y = 1; y <= Math.Max(1, s.RetirementHorizonYears); y++)
+        {
+            var totalWithLppIsf = ComputeGenevaWealthTax(s.ExistingTaxableWealth + balance, s.IsMarried, s.GenevaCommunalCentimes, s.CustomWealthTaxRateOverride);
+            var lppIsfThisYear = Math.Max(0m, totalWithLppIsf - baseWealthTax);
+            if (y == 1) year1LppIsf = lppIsfThisYear;
+            cumulativeLppIsf += lppIsfThisYear;
+
+            balance = balance * (1m + annualYield) - annualDraw - lppIsfThisYear;
+            if (balance <= 0m)
+            {
+                depletedYear ??= y;
+                balance = 0m;
+            }
+        }
+
+        string durationLabel;
+        if (monthlyGap <= 0m && balance > 0m)
+        {
+            durationLabel = "Couvert par rentes";
+        }
+        else if (netCapital <= 0m && monthlyGap > 0m)
+        {
+            durationLabel = "Déficit non couvert";
+        }
+        else if (netCapital <= 0m)
+        {
+            durationLabel = "Couvert par rentes";
+        }
+        else if (depletedYear.HasValue)
+        {
+            durationLabel = $"~{depletedYear.Value} ans";
+        }
+        else
+        {
+            var extBal = balance;
+            int extra = s.RetirementHorizonYears;
+            while (extBal > 0m && extra < 45)
+            {
+                var isfExt = Math.Max(0m, ComputeGenevaWealthTax(s.ExistingTaxableWealth + extBal, s.IsMarried, s.GenevaCommunalCentimes, s.CustomWealthTaxRateOverride) - baseWealthTax);
+                extBal = extBal * (1m + annualYield) - annualDraw - isfExt;
+                extra++;
+            }
+            durationLabel = extra >= 45 ? "> 45 ans (pérenne)" : $"~{extra} ans";
+        }
+
+        var totalCumTax = capTax + (annualIncomeTax * s.RetirementHorizonYears) + cumulativeLppIsf;
+
+        return new ScenarioResult(
+            Label: label,
+            GrossCapital: grossCapital,
+            CapitalExitTax: capTax,
+            CapitalTaxEffectiveRate: capEffRate,
+            NetCapitalAfterTax: netCapital,
+            AnnualAvs: annualAvs,
+            AnnualLppRente: annualLppRente,
+            AnnualGrossIncome: annualGrossIncome,
+            AnnualIncomeTax: annualIncomeTax,
+            IncomeTaxEffectiveRate: incomeEffRate,
+            Year1LppWealthTax: Math.Round(year1LppIsf, 0),
+            CumulativeLppWealthTax: Math.Round(cumulativeLppIsf, 0),
+            MonthlyNetRecurring: monthlyNetRecurring,
+            MonthlyGapToNeed: monthlyGap,
+            TotalCumulativeTax: Math.Round(totalCumTax, 0),
+            ResidualCapitalAtHorizon: Math.Max(0m, Math.Round(balance, 0)),
+            CapitalDurationLabel: durationLabel
+        );
+    }
+
+    private static decimal ComputeGenevaCapitalTax(decimal totalCapital, bool isMarried, int tranches, decimal? overrideRate)
+    {
+        if (totalCapital <= 0m) return 0m;
+        if (overrideRate.HasValue && overrideRate.Value >= 0m)
+            return totalCapital * (overrideRate.Value / 100m);
+
+        var n = Math.Clamp(tranches, 1, 3);
+        var perTranche = totalCapital / n;
+        var taxPerTranche = ComputeSingleGenevaCapitalTrancheTax(perTranche, isMarried);
+        return Math.Round(taxPerTranche * n, 0);
+    }
+
+    private static decimal ComputeSingleGenevaCapitalTrancheTax(decimal amount, bool isMarried)
+    {
+        if (amount <= 0m) return 0m;
+        var effectiveBase = isMarried ? amount / 1.85m : amount;
+        decimal ratePct;
+        if (effectiveBase <= 50_000m) ratePct = 3.2m;
+        else if (effectiveBase <= 100_000m) ratePct = Lerp(3.2m, 5.4m, (effectiveBase - 50_000m) / 50_000m);
+        else if (effectiveBase <= 250_000m) ratePct = Lerp(5.4m, 7.6m, (effectiveBase - 100_000m) / 150_000m);
+        else if (effectiveBase <= 500_000m) ratePct = Lerp(7.6m, 8.8m, (effectiveBase - 250_000m) / 250_000m);
+        else if (effectiveBase <= 1_000_000m) ratePct = Lerp(8.8m, 9.9m, (effectiveBase - 500_000m) / 500_000m);
+        else ratePct = Math.Min(11.2m, 9.9m + ((effectiveBase - 1_000_000m) / 1_000_000m) * 1.1m);
+
+        return amount * (ratePct / 100m);
+    }
+
+    private static decimal ComputeGenevaIncomeTax(decimal grossAnnualIncome, bool isMarried, decimal? overrideRate)
+    {
+        if (grossAnnualIncome <= 0m) return 0m;
+        if (overrideRate.HasValue && overrideRate.Value >= 0m)
+            return Math.Round(grossAnnualIncome * (overrideRate.Value / 100m), 0);
+
+        var stdDeduction = isMarried ? 16_000m : 9_500m;
+        var taxable = Math.Max(0m, grossAnnualIncome - stdDeduction);
+        if (taxable <= 0m) return 0m;
+
+        var splitIncome = isMarried ? taxable / 2.0m : taxable;
+        decimal avgRatePct;
+        if (splitIncome <= 20_000m) avgRatePct = 1.5m;
+        else if (splitIncome <= 45_000m) avgRatePct = Lerp(1.5m, 11.5m, (splitIncome - 20_000m) / 25_000m);
+        else if (splitIncome <= 80_000m) avgRatePct = Lerp(11.5m, 20.5m, (splitIncome - 45_000m) / 35_000m);
+        else if (splitIncome <= 130_000m) avgRatePct = Lerp(20.5m, 27.5m, (splitIncome - 80_000m) / 50_000m);
+        else if (splitIncome <= 220_000m) avgRatePct = Lerp(27.5m, 34.0m, (splitIncome - 130_000m) / 90_000m);
+        else avgRatePct = Math.Min(41.5m, 34.0m + ((splitIncome - 220_000m) / 250_000m) * 6.0m);
+
+        return Math.Round(taxable * (avgRatePct / 100m), 0);
+    }
+
+    /// <summary>
+    /// Official Geneva Wealth Tax (LIPP Art. 58 &amp; 59):
+    /// 1) Social deduction (Art. 58): 88'798 CHF (single) / 177'596 CHF (married)
+    /// 2) Base wealth tax (Art. 59 al. 1) * (1 + 47.5% cantonal + 1% aide à domicile + communal centimes)
+    /// 3) Supplementary wealth tax (Art. 59 al. 2), no centimes additionnels.
+    /// </summary>
+    private static decimal ComputeGenevaWealthTax(decimal netWealth, bool isMarried, decimal communalCentimes, decimal? overrideRate)
+    {
+        if (netWealth <= 0m) return 0m;
+        if (overrideRate.HasValue && overrideRate.Value >= 0m)
+            return netWealth * (overrideRate.Value / 100m);
+
+        var socialDeduction = isMarried ? 177_596m : 88_798m;
+        var taxable = Math.Max(0m, netWealth - socialDeduction);
+        if (taxable <= 0m) return 0m;
+
+        // Official LIPP Art. 59 indexed brackets (upper bound, al.1 base rate in per-mille, al.2 supp rate in per-mille)
+        (decimal Upper, decimal BasePermille, decimal SuppPermille)[] brackets =
+        [
+            (118_398m,   1.4875m, 0.0000m),
+            (236_795m,   1.9125m, 0.0956m),
+            (355_193m,   2.3375m, 0.1169m),
+            (473_591m,   2.5500m, 0.2550m),
+            (710_387m,   2.7625m, 0.2763m),
+            (947_182m,   2.9750m, 0.4463m),
+            (1_183_977m, 3.1875m, 0.4781m),
+            (1_420_773m, 3.4000m, 0.6800m),
+            (1_775_966m, 3.6125m, 0.7225m),
+            (3_551_932m, 3.8250m, 0.9563m)
+        ];
+
+        decimal baseTax = 0m;
+        decimal suppTax = 0m;
+        decimal prevUpper = 0m;
+
+        foreach (var b in brackets)
+        {
+            if (taxable <= prevUpper) break;
+            var slice = Math.Min(taxable, b.Upper) - prevUpper;
+            baseTax += slice * (b.BasePermille / 1000m);
+            suppTax += slice * (b.SuppPermille / 1000m);
+            prevUpper = b.Upper;
+        }
+
+        if (taxable > prevUpper)
+        {
+            var topSlice = taxable - prevUpper;
+            baseTax += topSlice * (3.8250m / 1000m);
+            suppTax += topSlice * (1.1475m / 1000m);
+        }
+
+        // Cantonal centimes (47.5%) + Aide à domicile (1.0%) + Communal centimes (e.g. 45.5% Ville de Genève)
+        var multiplier = 1m + 0.475m + 0.01m + (Math.Max(0m, communalCentimes) / 100m);
+        return (baseTax * multiplier) + suppTax;
+    }
+
+    private static decimal Lerp(decimal a, decimal b, decimal t) => a + (b - a) * Math.Clamp(t, 0m, 1m);
+
+    private static string F(double v) => v.ToString("0.##", CultureInfo.InvariantCulture);
+}

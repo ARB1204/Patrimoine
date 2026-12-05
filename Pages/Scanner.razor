@@ -1,0 +1,389 @@
+@page "/scanner"
+@inject VaultStateService VaultState
+@inject StatementScannerService ScannerService
+@inject CurrencyService Currency
+@inject NavigationManager Nav
+
+<PageTitle>Scanner un relevé — Patrimoine</PageTitle>
+
+@{
+    var vault = VaultState.Vault;
+    var hasAiKey = !string.IsNullOrWhiteSpace(vault.Settings.AiApiKey) && vault.Settings.AiProvider != "None";
+}
+
+<div class="page-header">
+    <div>
+        <h1 class="page-title">Scanner un relevé</h1>
+        <p class="page-subtitle">Extrayez automatiquement soldes et positions depuis un fichier SWIFT MT571, PDF, CSV ou une photo</p>
+    </div>
+    <div>
+        @if (hasAiKey)
+        {
+            <span class="badge badge-pos">✦ IA active : @vault.Settings.AiProvider (@vault.Settings.AiModel)</span>
+        }
+        else
+        {
+            <span class="badge badge-warn">Parseur local PDF/CSV (IA non configurée)</span>
+        }
+    </div>
+</div>
+
+@if (!hasAiKey)
+{
+    <div class="alert alert-info">
+        <strong>Mode local actif :</strong> les fichiers <strong>SWIFT MT571 / MT535</strong>, <strong>CSV</strong> et <strong>PDF texte</strong> sont analysés 100 % localement.
+        Pour lire n'importe quel PDF bancaire complexe ou une photo prise à l'iPhone, renseignez une clé API <strong>Gemini</strong> ou <strong>OpenAI</strong> dans
+        <a href="reglages" style="color:var(--accent); font-weight:600;">Réglages</a>.
+    </div>
+}
+
+<div class="card" style="margin-bottom: 18px;">
+    <div class="scan-zone">
+        <div style="font-size:34px; margin-bottom:6px;">📄 📷</div>
+        <div style="font-weight:700; font-size:16px;">Importer ou photographier un relevé de compte</div>
+        <div style="color:var(--text-muted); font-size:13px; margin-top:4px;">
+            Formats supportés : SWIFT MT571 / MT535 (.sta, .mt571, .571, .fin, .swift, .txt), PDF, CSV, JPG, PNG, HEIC (max 15 Mo)
+        </div>
+
+        <div class="scan-actions">
+            <label class="btn btn-primary file-btn">
+                📷 Photo / Caméra (iPhone)
+                <InputFile OnChange="HandleFileSelected" accept="image/*" capture="environment" />
+            </label>
+            <label class="btn btn-secondary file-btn">
+                📁 Choisir MT571 (.sta) / PDF / CSV / Image
+                <InputFile OnChange="HandleFileSelected" accept=".sta,.mt571,.571,.mt535,.535,.fin,.swi,.swift,.pdf,.csv,.tsv,.txt,image/*" />
+            </label>
+            <button class="btn btn-secondary" @onclick="LoadSampleMt571">
+                🏦 Tester un MT571 exemple
+            </button>
+            <button class="btn btn-secondary" @onclick="LoadSampleCsv">
+                ⚡ Tester un CSV exemple
+            </button>
+        </div>
+
+        @if (_isAnalyzing)
+        {
+            <div style="margin-top:16px; color:var(--accent); font-weight:600;">
+                ⏳ Analyse du relevé « @_sourceFileName » en cours…
+            </div>
+        }
+    </div>
+</div>
+
+@if (!string.IsNullOrWhiteSpace(_statusMessage))
+{
+    <div class="alert @(_isError ? "alert-error" : "alert-success")">@_statusMessage</div>
+}
+
+@if (_extracted is not null)
+{
+    @foreach (var warn in _extracted.Warnings)
+    {
+        <div class="alert alert-warn">⚠️ @warn</div>
+    }
+
+    <div class="card">
+        <div class="card-title">
+            <span>Validation des données extraites</span>
+            <span class="badge badge-accent">@_extracted.EngineUsed</span>
+        </div>
+
+        <div class="form-grid" style="margin-bottom:16px;">
+            <div class="field">
+                <label>Compte de destination</label>
+                <select class="input" @bind="_selectedAccountId">
+                    <option value="__NEW__">+ Créer un nouveau compte…</option>
+                    @foreach (var acc in vault.Accounts)
+                    {
+                        var inst = vault.Institutions.FirstOrDefault(i => i.Id == acc.InstitutionId)?.Name ?? "Autre";
+                        <option value="@acc.Id">@inst — @acc.Name (@acc.Currency)</option>
+                    }
+                </select>
+            </div>
+
+            @if (_selectedAccountId == "__NEW__")
+            {
+                <div class="field">
+                    <label>Établissement (détecté)</label>
+                    <input class="input" @bind="_extracted.InstitutionName" placeholder="Ex: UBS, Swissquote" />
+                </div>
+                <div class="field">
+                    <label>Nom du nouveau compte</label>
+                    <input class="input" @bind="_extracted.AccountName" placeholder="Ex: Portefeuille Titres" />
+                </div>
+            }
+
+            <div class="field">
+                <label>Date du relevé</label>
+                <input class="input" type="date" @bind="_extracted.StatementDate" />
+            </div>
+
+            <div class="field">
+                <label>Devise du compte</label>
+                <select class="input" @bind="_extracted.AccountCurrency">
+                    @foreach (var r in vault.ExchangeRates)
+                    {
+                        <option value="@r.Currency">@r.Currency</option>
+                    }
+                </select>
+            </div>
+
+            <div class="field">
+                <label>Solde liquidités (@_extracted.AccountCurrency)</label>
+                <input class="input" type="number" step="0.01" @bind="_extracted.CashBalance" />
+            </div>
+
+            <div class="field">
+                <label>Apports / Retraits nets période</label>
+                <input class="input" type="number" step="0.01" @bind="_netCashFlow" />
+            </div>
+        </div>
+
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+            <strong style="font-size:14px;">Positions détectées (@_extracted.Positions.Count)</strong>
+            <button class="btn btn-secondary btn-sm" @onclick="AddEmptyPosition">+ Ajouter une ligne</button>
+        </div>
+
+        @if (_extracted.Positions.Count > 0)
+        {
+            <div class="table-wrap" style="margin-bottom:16px;">
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>Nom du titre</th>
+                            <th>Symbole</th>
+                            <th>ISIN</th>
+                            <th>Classe</th>
+                            <th class="num">Quantité</th>
+                            <th class="num">Cours</th>
+                            <th>Devise</th>
+                            <th class="num">Valeur</th>
+                            <th></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var pos in _extracted.Positions)
+                        {
+                            <tr>
+                                <td><input class="input" @bind="pos.Name" style="min-width:140px;" /></td>
+                                <td><input class="input" @bind="pos.Symbol" style="width:90px;" /></td>
+                                <td><input class="input" @bind="pos.Isin" style="width:125px;" /></td>
+                                <td>
+                                    <select class="input" @bind="pos.AssetClass" style="width:110px;">
+                                        @foreach (var c in Enum.GetValues<AssetClass>())
+                                        {
+                                            <option value="@c">@DisplayLabels.AssetClassLabel(c)</option>
+                                        }
+                                    </select>
+                                </td>
+                                <td><input class="input num" type="number" step="0.0001" @bind="pos.Quantity" style="width:88px;" /></td>
+                                <td><input class="input num" type="number" step="0.01" @bind="pos.UnitPrice" style="width:95px;" /></td>
+                                <td><input class="input" @bind="pos.Currency" style="width:68px;" /></td>
+                                <td class="num" style="font-weight:600;">@DisplayLabels.FormatMoney(pos.MarketValue, pos.Currency)</td>
+                                <td>
+                                    <button class="btn btn-danger btn-sm" @onclick="() => _extracted.Positions.Remove(pos)">✕</button>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+
+        @{
+            var totalPreview = Currency.Convert(_extracted.CashBalance, _extracted.AccountCurrency, vault.Settings.BaseCurrency, vault.ExchangeRates)
+                + _extracted.Positions.Sum(p => Currency.Convert(p.MarketValue, p.Currency, vault.Settings.BaseCurrency, vault.ExchangeRates));
+        }
+
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; padding-top:12px; border-top:1px solid var(--border);">
+            <div>
+                <span style="color:var(--text-muted); font-size:13px;">Total estimé du relevé : </span>
+                <strong style="font-size:17px; font-variant-numeric:tabular-nums;">
+                    @DisplayLabels.FormatMoney(totalPreview, vault.Settings.BaseCurrency)
+                </strong>
+            </div>
+            <div class="btn-row">
+                <button class="btn btn-secondary" @onclick="() => _extracted = null">Annuler</button>
+                <button class="btn btn-primary" @onclick="SaveExtractedSnapshot">
+                    ✓ Valider et enregistrer le relevé
+                </button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private bool _isAnalyzing;
+    private string _sourceFileName = string.Empty;
+    private string _statusMessage = string.Empty;
+    private bool _isError;
+    private ExtractedStatementResult? _extracted;
+    private string _selectedAccountId = "__NEW__";
+    private decimal _netCashFlow;
+
+    private async Task HandleFileSelected(InputFileChangeEventArgs e)
+    {
+        var file = e.File;
+        if (file is null) return;
+
+        _isAnalyzing = true;
+        _statusMessage = string.Empty;
+        _isError = false;
+        _sourceFileName = file.Name;
+        StateHasChanged();
+
+        try
+        {
+            using var ms = new MemoryStream();
+            await file.OpenReadStream(maxAllowedSize: 15 * 1024 * 1024).CopyToAsync(ms);
+            var bytes = ms.ToArray();
+
+            _extracted = await ScannerService.AnalyzeFileAsync(
+                file.Name, file.ContentType, bytes, VaultState.Vault.Settings);
+
+            AutoMatchAccount(_extracted);
+        }
+        catch (Exception ex)
+        {
+            _isError = true;
+            _statusMessage = $"Erreur lors de l'analyse : {ex.Message}";
+        }
+        finally
+        {
+            _isAnalyzing = false;
+        }
+    }
+
+    private void LoadSampleMt571()
+    {
+        const string sampleMt571 = """
+            {1:F01UBSWCHZH80A0000000000}{2:O5711600261201UBSWCHZH80A00000000002612011600N}{4:
+            :20:STAT20261201
+            :28:1/1
+            :83C:/SQ-88412
+            :67A:261201
+            :35A:SHS120,
+            :35B:ISIN CH0038863350
+            NESTLE SA NAMEN-AKT.
+            :33B:CHF91,40
+            :32B:CHF10968,00
+            :35A:SHS150,
+            :35B:ISIN CH0012005267
+            NOVARTIS AG NAMEN-AKT.
+            :33B:CHF106,20
+            :32B:CHF15930,00
+            :35A:UNT540,
+            :35B:ISIN IE00B3RBWM25
+            VANGUARD FTSE ALL-WORLD ETF
+            :33B:CHF152,10
+            :32B:CHF82134,00
+            :35A:FAM50000,
+            :35B:ISIN CH0184249990
+            SWISS CONFEDERATION 1.50% 2031 BOND
+            :33B:CHF102,50
+            :32B:CHF51250,00
+            -}
+            """;
+        _sourceFileName = "UBS_Positions_20261201.mt571";
+        _extracted = SwiftMt571Parser.Parse(sampleMt571, _sourceFileName);
+        _statusMessage = string.Empty;
+        AutoMatchAccount(_extracted);
+    }
+
+    private void LoadSampleCsv()
+    {
+        const string sample = """
+            Symbole;ISIN;Nom;Classe;Quantité;Cours;Devise;Valeur
+            CASH;;Liquidités CHF;Cash;1;5420.50;CHF;5420.50
+            NESN.SW;CH0038863350;Nestlé SA;Equity;120;91.40;CHF;10968.00
+            NOVN.SW;CH0012005267;Novartis AG;Equity;150;106.20;CHF;15930.00
+            VWRL.SW;IE00B3RBWM25;Vanguard FTSE All-World ETF;ETF;540;152.10;CHF;82134.00
+            """;
+        _sourceFileName = "Swissquote_Releve_2026-12-01.csv";
+        _extracted = ScannerService.ParseCsvLocally(sample, _sourceFileName);
+        _statusMessage = string.Empty;
+        AutoMatchAccount(_extracted);
+    }
+
+    private void AutoMatchAccount(ExtractedStatementResult res)
+    {
+        var vault = VaultState.Vault;
+        var matchedInst = vault.Institutions.FirstOrDefault(i =>
+            !string.IsNullOrWhiteSpace(res.InstitutionName) &&
+            i.Name.Contains(res.InstitutionName, StringComparison.OrdinalIgnoreCase));
+
+        if (matchedInst is not null)
+        {
+            var matchedAcc = vault.Accounts.FirstOrDefault(a =>
+                a.InstitutionId == matchedInst.Id &&
+                (res.Positions.Count > 0 ? a.Type == AccountType.Brokerage : a.Currency == res.AccountCurrency))
+                ?? vault.Accounts.FirstOrDefault(a => a.InstitutionId == matchedInst.Id);
+
+            if (matchedAcc is not null)
+            {
+                _selectedAccountId = matchedAcc.Id;
+                return;
+            }
+        }
+
+        _selectedAccountId = vault.Accounts.FirstOrDefault()?.Id ?? "__NEW__";
+    }
+
+    private void AddEmptyPosition()
+    {
+        _extracted?.Positions.Add(new Position
+        {
+            Currency = _extracted.AccountCurrency,
+            AssetClass = AssetClass.Equity
+        });
+    }
+
+    private async Task SaveExtractedSnapshot()
+    {
+        if (_extracted is null) return;
+
+        string targetAccountId = _selectedAccountId;
+        if (targetAccountId == "__NEW__")
+        {
+            var instName = string.IsNullOrWhiteSpace(_extracted.InstitutionName) ? "Nouvel établissement" : _extracted.InstitutionName.Trim();
+            var existingInst = VaultState.Vault.Institutions
+                .FirstOrDefault(i => i.Name.Equals(instName, StringComparison.OrdinalIgnoreCase));
+
+            if (existingInst is null)
+            {
+                existingInst = new Institution { Name = instName, Country = "CH", Color = "#007AFF" };
+                await VaultState.SaveInstitutionAsync(existingInst);
+            }
+
+            var newAcc = new Account
+            {
+                InstitutionId = existingInst.Id,
+                Name = string.IsNullOrWhiteSpace(_extracted.AccountName)
+                    ? (_extracted.Positions.Count > 0 ? $"Portefeuille {_extracted.AccountCurrency}" : $"Compte {_extracted.AccountCurrency}")
+                    : _extracted.AccountName.Trim(),
+                AccountNumber = _extracted.AccountNumber,
+                Currency = _extracted.AccountCurrency,
+                Type = _extracted.Positions.Count > 0 ? AccountType.Brokerage : AccountType.BankCash
+            };
+            await VaultState.SaveAccountAsync(newAcc);
+            targetAccountId = newAcc.Id;
+        }
+
+        var snapshot = new StatementSnapshot
+        {
+            AccountId = targetAccountId,
+            Date = _extracted.StatementDate,
+            CashBalance = _extracted.CashBalance,
+            NetCashFlow = _netCashFlow,
+            SourceFileName = _sourceFileName,
+            Positions = _extracted.Positions
+        };
+
+        await VaultState.SaveSnapshotAsync(snapshot);
+        _extracted = null;
+        _netCashFlow = 0m;
+        _isError = false;
+        _statusMessage = $"Relevé enregistré avec succès ({snapshot.Date:dd.MM.yyyy}, {snapshot.Positions.Count} positions).";
+    }
+}

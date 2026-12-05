@@ -1,0 +1,508 @@
+@page "/heritage"
+@using System.Globalization
+@inject VaultStateService VaultState
+@inject PortfolioAnalyticsService Analytics
+@inject CurrencyService Currency
+
+<PageTitle>Héritage &amp; Succession (FR / Genève) — Patrimoine</PageTitle>
+
+@{
+    var vault = VaultState.Vault;
+    var baseCurr = vault.Settings.BaseCurrency;
+    var sim = _sim;
+
+    var chfToEur = Currency.GetRate("CHF", "EUR", vault.ExchangeRates);
+    var eurToChf = chfToEur > 0m ? 1m / chfToEur : 1.07m;
+
+    var elderRes = ComputeHeirResult(sim.ElderName, isFrenchResident: true, sim, chfToEur, eurToChf);
+    var youngerRes = ComputeHeirResult(sim.YoungerName, isFrenchResident: false, sim, chfToEur, eurToChf);
+
+    var totalEstateChf = sim.Assets.Sum(a => a.NetValueChf);
+    var totalTaxChf = elderRes.TotalTaxChf + youngerRes.TotalTaxChf;
+    var totalNetChf = elderRes.NetReceivedChf + youngerRes.NetReceivedChf;
+    var globalTaxRate = totalEstateChf > 0m ? (totalTaxChf / totalEstateChf) * 100m : 0m;
+    var maxBar = Math.Max(1m, Math.Max(elderRes.GrossChf, youngerRes.GrossChf));
+}
+
+<div class="page-header">
+    <div>
+        <h1 class="page-title">Héritage &amp; Succession (France / Genève)</h1>
+        <p class="page-subtitle">Répartissez vos biens entre vos deux enfants et simulez les droits de succession (Aîné résident en France · Cadette à Genève)</p>
+    </div>
+    <div class="btn-row">
+        <button class="btn btn-secondary" @onclick="ImportFromAccounts">↻ Importer mes comptes</button>
+        <button class="btn btn-primary" @onclick="SaveSimulation">💾 Enregistrer</button>
+    </div>
+</div>
+
+@if (!string.IsNullOrWhiteSpace(_statusMsg))
+{
+    <div class="alert alert-success">@_statusMsg</div>
+}
+
+<div class="grid-kpi">
+    <div class="kpi-card hero">
+        <div class="kpi-label">Masse successorale nette</div>
+        <div class="kpi-value">@DisplayLabels.FormatMoney(totalEstateChf, "CHF")</div>
+        <div class="kpi-sub">
+            Net transmis : @DisplayLabels.FormatCompactMoney(totalNetChf, "CHF") · Impôts : @globalTaxRate.ToString("0.0", CultureInfo.InvariantCulture)%
+        </div>
+    </div>
+
+    <div class="kpi-card">
+        <div class="kpi-label">Droits de succession totaux</div>
+        <div class="kpi-value neg">@DisplayLabels.FormatMoney(-totalTaxChf, "CHF")</div>
+        <div class="kpi-sub">
+            FR : @DisplayLabels.FormatCompactMoney(elderRes.FranceTaxChf + youngerRes.FranceTaxChf, "CHF") · GE : @DisplayLabels.FormatCompactMoney(elderRes.GenevaTaxChf + youngerRes.GenevaTaxChf, "CHF")
+        </div>
+    </div>
+
+    <div class="kpi-card">
+        <div class="kpi-label">🇫🇷 @sim.ElderName — Net reçu</div>
+        <div class="kpi-value pos">@DisplayLabels.FormatMoney(elderRes.NetReceivedChf, "CHF")</div>
+        <div class="kpi-sub">
+            Brut : @DisplayLabels.FormatCompactMoney(elderRes.GrossChf, "CHF") · Impôt : -@DisplayLabels.FormatCompactMoney(elderRes.TotalTaxChf, "CHF") (@elderRes.EffectiveTaxRate.ToString("0.0", CultureInfo.InvariantCulture)%)
+        </div>
+    </div>
+
+    <div class="kpi-card">
+        <div class="kpi-label">🇨🇭 @sim.YoungerName — Net reçu</div>
+        <div class="kpi-value pos">@DisplayLabels.FormatMoney(youngerRes.NetReceivedChf, "CHF")</div>
+        <div class="kpi-sub">
+            Brut : @DisplayLabels.FormatCompactMoney(youngerRes.GrossChf, "CHF") · Impôt : -@DisplayLabels.FormatCompactMoney(youngerRes.TotalTaxChf, "CHF") (@youngerRes.EffectiveTaxRate.ToString("0.0", CultureInfo.InvariantCulture)%)
+        </div>
+    </div>
+</div>
+
+@* --- Graphique comparatif SVG Aîné (FR) vs Cadette (GE) --- *@
+<div class="card" style="margin-bottom:18px;">
+    <div class="card-title">
+        <span>Comparatif visuel par enfant : Net reçu vs Droits de succession (CHF)</span>
+        <div style="display:flex; gap:12px; font-size:12px; font-weight:500;">
+            <span><span class="dot" style="background:#34C759;"></span> Net reçu</span>
+            <span><span class="dot" style="background:#FF3B30;"></span> Droits de succession (FR + GE)</span>
+        </div>
+    </div>
+
+    <div style="display:flex; flex-direction:column; gap:14px;">
+        @foreach (var h in new[] { (Res: elderRes, Flag: "🇫🇷"), (Res: youngerRes, Flag: "🇨🇭") })
+        {
+            var netW = (double)(h.Res.NetReceivedChf / maxBar) * 100.0;
+            var taxW = (double)(h.Res.TotalTaxChf / maxBar) * 100.0;
+            <div style="background:var(--surface-2); border:1px solid var(--border); border-radius:12px; padding:12px 14px;">
+                <div style="display:flex; justify-content:space-between; align-items:baseline; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
+                    <div>
+                        <strong>@h.Flag @h.Res.Name</strong>
+                        <span style="font-size:12px; color:var(--text-muted); margin-left:6px;">
+                            Part brute : @DisplayLabels.FormatMoney(h.Res.GrossChf, "CHF")
+                        </span>
+                    </div>
+                    <div style="font-size:13px; font-variant-numeric:tabular-nums;">
+                        <span class="pos" style="font-weight:700;">Net : @DisplayLabels.FormatMoney(h.Res.NetReceivedChf, "CHF")</span>
+                        <span class="neg" style="margin-left:10px; font-weight:600;">
+                            Impôts : @DisplayLabels.FormatMoney(-h.Res.TotalTaxChf, "CHF") (@h.Res.EffectiveTaxRate.ToString("0.0", CultureInfo.InvariantCulture)%)
+                        </span>
+                    </div>
+                </div>
+                <div style="display:flex; height:14px; border-radius:99px; overflow:hidden; background:var(--surface);">
+                    @if (netW > 0)
+                    {
+                        <div style="width:@F(netW)%; background:var(--green); transition:width 0.25s ease;"></div>
+                    }
+                    @if (taxW > 0)
+                    {
+                        <div style="width:@F(taxW)%; background:var(--red); transition:width 0.25s ease;"></div>
+                    }
+                </div>
+            </div>
+        }
+    </div>
+</div>
+
+@* --- Biens transmis & Répartition entre les deux enfants --- *@
+<div class="card" style="margin-bottom:18px;">
+    <div class="card-title">
+        <span>Biens à transmettre &amp; Répartition par enfant</span>
+        <div class="btn-row">
+            <button class="btn btn-secondary btn-sm" @onclick="SetAll5050">50 / 50 partout</button>
+            <button class="btn btn-primary btn-sm" @onclick="AddAsset">+ Ajouter un bien</button>
+        </div>
+    </div>
+
+    <div class="table-wrap">
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th>Bien / Compte</th>
+                    <th class="num">Valeur nette (CHF)</th>
+                    <th>Localisation fiscale</th>
+                    <th>Régime</th>
+                    <th style="min-width:190px;">Répartition (Aîné FR / Cadette GE)</th>
+                    <th></th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var item in sim.Assets)
+                {
+                    var a = item;
+                    var youngerPct = 100m - Math.Clamp(a.ElderPercent, 0m, 100m);
+                    <tr>
+                        <td><input class="input" @bind="a.Name" placeholder="Ex: Immobilier, Portefeuille, SCI" style="min-width:160px;" /></td>
+                        <td><input class="input num" type="number" step="5000" @bind="a.NetValueChf" style="width:125px;" /></td>
+                        <td>
+                            <select class="input" @bind="a.Location" style="min-width:140px;">
+                                <option value="CH">🇨🇭 Suisse / Hors FR</option>
+                                <option value="FR">🇫🇷 France (Immo/SCI)</option>
+                            </select>
+                        </td>
+                        <td>
+                            <select class="input" @bind="a.TaxRegime" style="min-width:140px;">
+                                <option value="Standard">Ordinaire (CGI 777)</option>
+                                <option value="AssuranceVie990I">Assurance-vie (990 I)</option>
+                            </select>
+                        </td>
+                        <td>
+                            <div style="display:flex; align-items:center; gap:8px;">
+                                <input type="range" min="0" max="100" step="5" @bind="a.ElderPercent" @bind:event="oninput" style="flex:1; min-width:80px;" />
+                                <span style="font-size:12px; font-weight:600; white-space:nowrap; font-variant-numeric:tabular-nums;">
+                                    @a.ElderPercent.ToString("0", CultureInfo.InvariantCulture)% / @youngerPct.ToString("0", CultureInfo.InvariantCulture)%
+                                </span>
+                            </div>
+                        </td>
+                        <td>
+                            <button class="btn btn-danger btn-sm" @onclick="() => sim.Assets.Remove(a)">✕</button>
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+</div>
+
+@* --- Paramètres des héritiers & Détail fiscal côte à côte --- *@
+<div class="grid-2">
+    <div class="card">
+        <div class="card-title">⚙️ Paramètres fiscaux des héritiers</div>
+
+        <div class="form-grid" style="margin-bottom:12px;">
+            <div class="field">
+                <label>Nom — Enfant 1 (résident France)</label>
+                <input class="input" @bind="sim.ElderName" />
+            </div>
+            <div class="field">
+                <label>Nom — Enfant 2 (résidente Genève)</label>
+                <input class="input" @bind="sim.YoungerName" />
+            </div>
+            <div class="field">
+                <label>Abattement FR déjà utilisé — Aîné (&lt; 15 ans, €)</label>
+                <input class="input" type="number" step="5000" @bind="sim.ElderUsedAllowanceEur" />
+            </div>
+            <div class="field">
+                <label>Abattement FR déjà utilisé — Cadette (&lt; 15 ans, €)</label>
+                <input class="input" type="number" step="5000" @bind="sim.YoungerUsedFrAllowanceEur" />
+            </div>
+            <div class="field">
+                <label>Taux cantonal Genève ligne directe (%)</label>
+                <input class="input" type="number" step="0.5" @bind="sim.GenevaDirectLineRatePercent" />
+            </div>
+        </div>
+
+        <label style="display:flex; align-items:flex-start; gap:8px; font-size:13px; cursor:pointer; background:var(--surface-2); padding:10px 12px; border-radius:10px;">
+            <input type="checkbox" @bind="sim.ElderFranceSixYearsRule" style="margin-top:3px;" />
+            <span>
+                <strong>Règle des 6 ans (art. 750 ter CGI) :</strong> l'aîné est domicilié fiscalement en France depuis au moins 6 ans au cours des 10 dernières années → la France impose l'ensemble des biens reçus (y compris les biens situés en Suisse).
+            </span>
+        </label>
+    </div>
+
+    <div class="card">
+        <div class="card-title">📋 Décompte fiscal détaillé par enfant</div>
+        <div class="table-wrap">
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        <th>Poste</th>
+                        <th class="num">🇫🇷 @sim.ElderName</th>
+                        <th class="num">🇨🇭 @sim.YoungerName</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr>
+                        <td>Biens situés en Suisse / hors FR</td>
+                        <td class="num">@DisplayLabels.FormatMoney(elderRes.ChAssetsChf, "CHF")</td>
+                        <td class="num">@DisplayLabels.FormatMoney(youngerRes.ChAssetsChf, "CHF")</td>
+                    </tr>
+                    <tr>
+                        <td>Biens situés en France</td>
+                        <td class="num">@DisplayLabels.FormatMoney(elderRes.FrAssetsChf, "CHF")</td>
+                        <td class="num">@DisplayLabels.FormatMoney(youngerRes.FrAssetsChf, "CHF")</td>
+                    </tr>
+                    <tr style="font-weight:600;">
+                        <td>Total brut reçu (CHF)</td>
+                        <td class="num">@DisplayLabels.FormatMoney(elderRes.GrossChf, "CHF")</td>
+                        <td class="num">@DisplayLabels.FormatMoney(youngerRes.GrossChf, "CHF")</td>
+                    </tr>
+                    <tr>
+                        <td>Assiette taxable en France (EUR)</td>
+                        <td class="num">@DisplayLabels.FormatMoney(elderRes.FranceTaxableGrossEur, "EUR")</td>
+                        <td class="num">@DisplayLabels.FormatMoney(youngerRes.FranceTaxableGrossEur, "EUR")</td>
+                    </tr>
+                    <tr>
+                        <td>Abattement légal France utilisé (EUR)</td>
+                        <td class="num pos">-@DisplayLabels.FormatMoney(elderRes.FranceAllowanceUsedEur, "EUR")</td>
+                        <td class="num pos">-@DisplayLabels.FormatMoney(youngerRes.FranceAllowanceUsedEur, "EUR")</td>
+                    </tr>
+                    <tr>
+                        <td>Droits de succession France (CGI 777 / 990 I)</td>
+                        <td class="num neg" style="font-weight:600;">@DisplayLabels.FormatMoney(-elderRes.FranceTaxChf, "CHF")</td>
+                        <td class="num @(youngerRes.FranceTaxChf > 0m ? "neg" : "")" style="font-weight:600;">@DisplayLabels.FormatMoney(-youngerRes.FranceTaxChf, "CHF")</td>
+                    </tr>
+                    <tr>
+                        <td>Impôt cantonal Genève (ligne directe @sim.GenevaDirectLineRatePercent%)</td>
+                        <td class="num">@DisplayLabels.FormatMoney(-elderRes.GenevaTaxChf, "CHF")</td>
+                        <td class="num">@DisplayLabels.FormatMoney(-youngerRes.GenevaTaxChf, "CHF")</td>
+                    </tr>
+                    <tr style="background:var(--surface-2); font-weight:700;">
+                        <td>Net final reçu (CHF)</td>
+                        <td class="num pos">@DisplayLabels.FormatMoney(elderRes.NetReceivedChf, "CHF")</td>
+                        <td class="num pos">@DisplayLabels.FormatMoney(youngerRes.NetReceivedChf, "CHF")</td>
+                    </tr>
+                    <tr>
+                        <td>Taux d'imposition effectif</td>
+                        <td class="num"><span class="badge @(elderRes.EffectiveTaxRate > 0m ? "badge-neg" : "badge-pos")">@elderRes.EffectiveTaxRate.ToString("0.0", CultureInfo.InvariantCulture)%</span></td>
+                        <td class="num"><span class="badge @(youngerRes.EffectiveTaxRate > 0m ? "badge-neg" : "badge-pos")">@youngerRes.EffectiveTaxRate.ToString("0.0", CultureInfo.InvariantCulture)%</span></td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+        <p style="font-size:11.5px; color:var(--text-muted); margin:12px 0 0;">
+            Depuis la dénonciation de la convention fiscale franco-suisse sur les successions (2015), la France applique l'art. 750 ter CGI (imposition mondiale si l'héritier réside en France ≥ 6 ans sur 10 ans ; barème ligne directe art. 777 de 5 % à 45 % après abattement de 100'000 €). À Genève, la succession en ligne directe (enfants) est exonérée (0 %). Simulation indicative — à valider avec un notaire franco-suisse.
+        </p>
+    </div>
+</div>
+
+@code {
+    private InheritanceSimulation _sim = new();
+    private string _statusMsg = string.Empty;
+
+    private sealed record HeirResult(
+        string Name,
+        decimal ChAssetsChf,
+        decimal FrAssetsChf,
+        decimal GrossChf,
+        decimal FranceTaxableGrossEur,
+        decimal FranceAllowanceUsedEur,
+        decimal FranceTaxEur,
+        decimal FranceTaxChf,
+        decimal GenevaTaxChf,
+        decimal TotalTaxChf,
+        decimal NetReceivedChf,
+        decimal EffectiveTaxRate
+    );
+
+    protected override void OnInitialized()
+    {
+        _sim = VaultState.Vault.Inheritance ?? new InheritanceSimulation();
+        if (_sim.Assets.Count == 0)
+        {
+            ImportFromAccountsInternal();
+        }
+    }
+
+    private void ImportFromAccounts()
+    {
+        ImportFromAccountsInternal();
+        _statusMsg = "Biens actualisés depuis vos comptes consolidés actuels (en CHF).";
+    }
+
+    private void ImportFromAccountsInternal()
+    {
+        var vault = VaultState.Vault;
+        var items = new List<InheritanceAssetItem>();
+
+        foreach (var acc in vault.Accounts.Where(a => a.IsActive && !vault.IsDebtAccount(a)))
+        {
+            var snap = Analytics.GetLatestSnapshot(vault, acc.Id);
+            if (snap is null) continue;
+            var valChf = Analytics.GetSnapshotValue(snap, acc, "CHF", vault.ExchangeRates, signed: true, isDebtOverride: false);
+            if (valChf <= 0m) continue;
+
+            var inst = vault.Institutions.FirstOrDefault(i => i.Id == acc.InstitutionId);
+            var isFr = (inst?.Country ?? "").Equals("FR", StringComparison.OrdinalIgnoreCase)
+                       || acc.Name.Contains("SCI", StringComparison.OrdinalIgnoreCase)
+                       || acc.Name.Contains("France", StringComparison.OrdinalIgnoreCase);
+
+            items.Add(new InheritanceAssetItem
+            {
+                Name = inst is not null ? $"{inst.Name} — {acc.Name}" : acc.Name,
+                NetValueChf = Math.Round(valChf, 0),
+                Location = isFr ? "FR" : "CH",
+                TaxRegime = "Standard",
+                ElderPercent = 50m
+            });
+        }
+
+        // Deduct total debts proportionally or show net real estate if mortgages exist
+        var totalDebtChf = Analytics.GetDebtSummary(vault).TotalDebtsBase;
+        if (totalDebtChf > 0m)
+        {
+            var immoItem = items.FirstOrDefault(x => x.Name.Contains("Résidence", StringComparison.OrdinalIgnoreCase) || x.Name.Contains("Immo", StringComparison.OrdinalIgnoreCase));
+            if (immoItem is not null && immoItem.NetValueChf > totalDebtChf)
+            {
+                immoItem.NetValueChf = Math.Round(immoItem.NetValueChf - totalDebtChf, 0);
+                immoItem.Name += " (net d'hypothèque)";
+            }
+        }
+
+        if (items.Count == 0)
+        {
+            items.Add(new InheritanceAssetItem { Name = "Portefeuille financier Suisse", NetValueChf = 400_000m, Location = "CH", ElderPercent = 50m });
+            items.Add(new InheritanceAssetItem { Name = "Bien immobilier France / SCI", NetValueChf = 350_000m, Location = "FR", ElderPercent = 50m });
+        }
+
+        _sim.Assets = items;
+    }
+
+    private void AddAsset()
+    {
+        _sim.Assets.Add(new InheritanceAssetItem
+        {
+            Name = "Nouveau bien",
+            NetValueChf = 100_000m,
+            Location = "CH",
+            TaxRegime = "Standard",
+            ElderPercent = 50m
+        });
+    }
+
+    private void SetAll5050()
+    {
+        foreach (var a in _sim.Assets) a.ElderPercent = 50m;
+    }
+
+    private async Task SaveSimulation()
+    {
+        VaultState.Vault.Inheritance = _sim;
+        await VaultState.PersistAsync();
+        _statusMsg = "Simulation d'héritage enregistrée dans votre coffre local.";
+    }
+
+    private static HeirResult ComputeHeirResult(
+        string name,
+        bool isFrenchResident,
+        InheritanceSimulation sim,
+        decimal chfToEur,
+        decimal eurToChf)
+    {
+        decimal chChf = 0m;
+        decimal frChf = 0m;
+        decimal stdTaxableInFrChf = 0m;
+        decimal av990ITaxableInFrChf = 0m;
+
+        foreach (var a in sim.Assets)
+        {
+            if (a.NetValueChf <= 0m) continue;
+            var pct = isFrenchResident
+                ? Math.Clamp(a.ElderPercent, 0m, 100m) / 100m
+                : (100m - Math.Clamp(a.ElderPercent, 0m, 100m)) / 100m;
+            var shareChf = a.NetValueChf * pct;
+
+            var isFrAsset = a.Location == "FR";
+            if (isFrAsset) frChf += shareChf;
+            else chChf += shareChf;
+
+            // French territoriality (art. 750 ter CGI):
+            // - FR resident with >= 6/10 years rule: taxed on worldwide assets (CH + FR)
+            // - Otherwise (GE resident, or FR resident < 6 years): taxed in FR only on FR-situs assets
+            bool taxableInFrance = isFrAsset || (isFrenchResident && sim.ElderFranceSixYearsRule);
+            if (taxableInFrance)
+            {
+                if (a.TaxRegime == "AssuranceVie990I")
+                    av990ITaxableInFrChf += shareChf;
+                else
+                    stdTaxableInFrChf += shareChf;
+            }
+        }
+
+        var grossChf = chChf + frChf;
+
+        // 1. Standard French Direct-Line Inheritance Tax (CGI art. 777 & 779)
+        var stdEur = stdTaxableInFrChf * chfToEur;
+        var usedPrev = isFrenchResident ? sim.ElderUsedAllowanceEur : sim.YoungerUsedFrAllowanceEur;
+        var availableStdAllowanceEur = Math.Max(0m, 100_000m - Math.Max(0m, usedPrev));
+        var stdAllowanceAppliedEur = Math.Min(stdEur, availableStdAllowanceEur);
+        var stdNetTaxableEur = Math.Max(0m, stdEur - stdAllowanceAppliedEur);
+        var stdTaxEur = ComputeFrenchDirectLineTaxEur(stdNetTaxableEur);
+
+        // 2. Assurance-vie (CGI art. 990 I): 152'500 EUR allowance, then 20% up to 700'000 EUR, 31.25% above
+        var avEur = av990ITaxableInFrChf * chfToEur;
+        var avAllowanceAppliedEur = Math.Min(avEur, 152_500m);
+        var avNetTaxableEur = Math.Max(0m, avEur - avAllowanceAppliedEur);
+        decimal avTaxEur = 0m;
+        if (avNetTaxableEur > 0m)
+        {
+            var firstBand = Math.Min(avNetTaxableEur, 700_000m);
+            var secondBand = Math.Max(0m, avNetTaxableEur - 700_000m);
+            avTaxEur = firstBand * 0.20m + secondBand * 0.3125m;
+        }
+
+        var totalFrTaxEur = stdTaxEur + avTaxEur;
+        var totalFrTaxChf = Math.Round(totalFrTaxEur * eurToChf, 0);
+
+        // 3. Geneva cantonal inheritance tax (0% direct line by default)
+        var geTaxChf = Math.Round(chChf * (Math.Max(0m, sim.GenevaDirectLineRatePercent) / 100m), 0);
+
+        var totalTaxChf = totalFrTaxChf + geTaxChf;
+        var netChf = Math.Max(0m, grossChf - totalTaxChf);
+        var effRate = grossChf > 0m ? (totalTaxChf / grossChf) * 100m : 0m;
+
+        return new HeirResult(
+            Name: name,
+            ChAssetsChf: chChf,
+            FrAssetsChf: frChf,
+            GrossChf: grossChf,
+            FranceTaxableGrossEur: stdEur + avEur,
+            FranceAllowanceUsedEur: stdAllowanceAppliedEur + avAllowanceAppliedEur,
+            FranceTaxEur: totalFrTaxEur,
+            FranceTaxChf: totalFrTaxChf,
+            GenevaTaxChf: geTaxChf,
+            TotalTaxChf: totalTaxChf,
+            NetReceivedChf: netChf,
+            EffectiveTaxRate: effRate
+        );
+    }
+
+    /// <summary>
+    /// Official French Direct-Line Inheritance Tax brackets (CGI art. 777, parent -> child) in EUR.
+    /// </summary>
+    private static decimal ComputeFrenchDirectLineTaxEur(decimal netTaxableEur)
+    {
+        if (netTaxableEur <= 0m) return 0m;
+
+        (decimal Upper, decimal Rate)[] brackets =
+        [
+            (8_072m,     0.05m),
+            (12_109m,    0.10m),
+            (15_932m,    0.15m),
+            (552_324m,   0.20m),
+            (902_838m,   0.30m),
+            (1_805_677m, 0.40m)
+        ];
+
+        decimal tax = 0m;
+        decimal prev = 0m;
+        foreach (var b in brackets)
+        {
+            if (netTaxableEur <= prev) break;
+            var slice = Math.Min(netTaxableEur, b.Upper) - prev;
+            tax += slice * b.Rate;
+            prev = b.Upper;
+        }
+        if (netTaxableEur > prev)
+            tax += (netTaxableEur - prev) * 0.45m;
+
+        return Math.Round(tax, 0);
+    }
+
+    private static string F(double v) => v.ToString("0.##", CultureInfo.InvariantCulture);
+}

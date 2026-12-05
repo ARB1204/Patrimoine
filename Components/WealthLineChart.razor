@@ -1,0 +1,156 @@
+@using System.Globalization
+
+@if (Points is null || Points.Count == 0)
+{
+    <div style="padding: 36px 12px; text-align: center; color: var(--text-muted); font-size: 13.5px;">
+        Ajoutez ou scannez au moins un relevé pour afficher l'évolution de votre fortune.
+    </div>
+}
+else
+{
+    var selected = _selectedIndex >= 0 && _selectedIndex < Points.Count ? Points[_selectedIndex] : Points[^1];
+    <div style="display:flex; justify-content:space-between; align-items:baseline; margin-bottom:10px; flex-wrap:wrap; gap:8px;">
+        <div>
+            <span style="font-size:21px; font-weight:700; font-variant-numeric:tabular-nums;">
+                @DisplayLabels.FormatMoney(selected.TotalNetWorth, BaseCurrency)
+            </span>
+            <span style="font-size:12.5px; color:var(--text-muted); margin-left:8px;">
+                au @selected.Date.ToString("dd MMM yyyy", new CultureInfo("fr-CH"))
+            </span>
+        </div>
+        @if (Points.Count >= 2)
+        {
+            var first = Points[0].TotalNetWorth;
+            var diff = selected.TotalNetWorth - first;
+            var pct = first != 0m ? (diff / Math.Abs(first)) * 100m : 0m;
+            <span class="badge @(diff >= 0 ? "badge-pos" : "badge-neg")">
+                @DisplayLabels.FormatMoney(diff, BaseCurrency, showSign: true) (@DisplayLabels.FormatPercent(pct))
+            </span>
+        }
+    </div>
+
+    <svg viewBox="0 0 @Width @Height" style="width:100%; height:auto; display:block; overflow:visible;" role="img" aria-label="Graphique d'évolution de la fortune">
+        <defs>
+            <linearGradient id="wealthAreaGrad" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#007AFF" stop-opacity="0.28" />
+                <stop offset="100%" stop-color="#007AFF" stop-opacity="0.01" />
+            </linearGradient>
+        </defs>
+
+        @for (int g = 0; g <= 3; g++)
+        {
+            var gy = PadTop + (ChartH * g / 3.0);
+            var gVal = MaxVal - ((MaxVal - MinVal) * (decimal)g / 3m);
+            <line x1="@PadLeft" y1="@F(gy)" x2="@(Width - PadRight)" y2="@F(gy)"
+                  stroke="var(--border)" stroke-width="1" stroke-dasharray="3 3" />
+            @((MarkupString)$"<text x=\"{PadLeft - 8}\" y=\"{F(gy + 4)}\" text-anchor=\"end\" font-size=\"11\" fill=\"var(--text-muted)\">{DisplayLabels.FormatCompactMoney(gVal, BaseCurrency)}</text>")
+        }
+
+        @if (Points.Count >= 2)
+        {
+            <path d="@AreaPath" fill="url(#wealthAreaGrad)" />
+            <path d="@LinePath" fill="none" stroke="var(--accent)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />
+        }
+
+        @for (int i = 0; i < Points.Count; i++)
+        {
+            var idx = i;
+            var cx = GetX(i);
+            var cy = GetY(Points[i].TotalNetWorth);
+            var isSel = (idx == (_selectedIndex >= 0 ? _selectedIndex : Points.Count - 1));
+            <g style="cursor:pointer;" @onclick="() => _selectedIndex = idx" @onmouseover="() => _selectedIndex = idx">
+                <circle cx="@F(cx)" cy="@F(cy)" r="14" fill="transparent" />
+                <circle cx="@F(cx)" cy="@F(cy)" r="@(isSel ? "5.5" : "3.5")"
+                        fill="@(isSel ? "var(--accent)" : "var(--surface)")"
+                        stroke="var(--accent)" stroke-width="2.2" />
+            </g>
+
+            @if (Points.Count <= 8 || i == 0 || i == Points.Count - 1 || i % Math.Max(1, Points.Count / 5) == 0)
+            {
+                @((MarkupString)$"<text x=\"{F(cx)}\" y=\"{Height - 6}\" text-anchor=\"middle\" font-size=\"10.5\" fill=\"var(--text-muted)\">{Points[i].Date:MM/yy}</text>")
+            }
+        }
+    </svg>
+}
+
+@code {
+    [Parameter] public List<WealthPoint> Points { get; set; } = new();
+    [Parameter] public string BaseCurrency { get; set; } = "CHF";
+
+    private int _selectedIndex = -1;
+
+    private const double Width = 720;
+    private const double Height = 230;
+    private const double PadLeft = 78;
+    private const double PadRight = 18;
+    private const double PadTop = 14;
+    private const double PadBottom = 28;
+    private double ChartW => Width - PadLeft - PadRight;
+    private double ChartH => Height - PadTop - PadBottom;
+
+    private decimal MinVal
+    {
+        get
+        {
+            if (Points.Count == 0) return 0m;
+            var min = Points.Min(p => p.TotalNetWorth);
+            var max = Points.Max(p => p.TotalNetWorth);
+            var span = max - min;
+            if (span <= 0m) return Math.Max(0m, min * 0.9m);
+            return Math.Max(0m, min - span * 0.12m);
+        }
+    }
+
+    private decimal MaxVal
+    {
+        get
+        {
+            if (Points.Count == 0) return 100m;
+            var min = Points.Min(p => p.TotalNetWorth);
+            var max = Points.Max(p => p.TotalNetWorth);
+            var span = max - min;
+            if (span <= 0m) return max == 0m ? 100m : max * 1.1m;
+            return max + span * 0.08m;
+        }
+    }
+
+    private double GetX(int index)
+    {
+        if (Points.Count <= 1) return PadLeft + ChartW / 2.0;
+        var minDay = Points[0].Date.DayNumber;
+        var maxDay = Points[^1].Date.DayNumber;
+        var span = maxDay - minDay;
+        if (span <= 0)
+            return PadLeft + (ChartW * index / (Points.Count - 1));
+        return PadLeft + ChartW * (Points[index].Date.DayNumber - minDay) / span;
+    }
+
+    private double GetY(decimal val)
+    {
+        var range = MaxVal - MinVal;
+        if (range <= 0m) return PadTop + ChartH / 2.0;
+        var ratio = (double)((val - MinVal) / range);
+        return PadTop + ChartH * (1.0 - ratio);
+    }
+
+    private string LinePath =>
+        string.Join(" ", Points.Select((p, i) => $"{(i == 0 ? "M" : "L")}{F(GetX(i))} {F(GetY(p.TotalNetWorth))}"));
+
+    private string AreaPath
+    {
+        get
+        {
+            if (Points.Count < 2) return string.Empty;
+            var baseline = PadTop + ChartH;
+            return $"{LinePath} L{F(GetX(Points.Count - 1))} {F(baseline)} L{F(GetX(0))} {F(baseline)} Z";
+        }
+    }
+
+    private static string F(double v) => v.ToString("0.##", CultureInfo.InvariantCulture);
+
+    protected override void OnParametersSet()
+    {
+        if (_selectedIndex >= Points.Count)
+            _selectedIndex = Points.Count - 1;
+    }
+}

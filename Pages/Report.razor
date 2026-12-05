@@ -1,0 +1,540 @@
+@page "/rapport"
+@using System.Globalization
+@inject VaultStateService VaultState
+@inject PortfolioAnalyticsService Analytics
+@inject CurrencyService Currency
+@inject IJSRuntime JS
+
+<PageTitle>Bilan Patrimonial PDF — Patrimoine</PageTitle>
+
+@{
+    var fullVault = VaultState.Vault;
+    var baseCurr = fullVault.Settings.BaseCurrency;
+    var filteredVault = BuildFilteredVault(fullVault);
+
+    var debtSummary = Analytics.GetDebtSummary(filteredVault);
+    var passiveSummary = Analytics.GetPassiveIncomeSummary(filteredVault);
+    var accountTypeRows = Analytics.GetAccountTypeSegmentation(filteredVault);
+    var currAlloc = Analytics.GetCurrencyAllocation(filteredVault);
+    var years = Analytics.GetAvailableYears(filteredVault);
+    if (!years.Contains(_perfYear)) _perfYear = years.FirstOrDefault(DateTime.Today.Year);
+    var perfInstRows = Analytics.GetInstitutionAnnualPerformance(filteredVault, _perfYear);
+    var perfTotal = Analytics.GetPortfolioAnnualPerformance(filteredVault, _perfYear);
+    var debtAccounts = filteredVault.Accounts.Where(a => a.IsActive && filteredVault.IsDebtAccount(a)).ToList();
+}
+
+@* --- Panneau de configuration (masqué à l'impression / export PDF) --- *@
+<div class="no-print">
+    <div class="page-header">
+        <div>
+            <h1 class="page-title">Bilan Patrimonial (Export PDF)</h1>
+            <p class="page-subtitle">Sélectionnez les sections, établissements et comptes à inclure puis exportez en PDF prêt à imprimer</p>
+        </div>
+        <div class="btn-row">
+            <button class="btn btn-secondary" @onclick="SaveConfigExplicit">
+                💾 Enregistrer ces réglages
+            </button>
+            <button class="btn btn-primary" @onclick="PrintReport">
+                🖨️ Exporter en PDF / Imprimer
+            </button>
+        </div>
+    </div>
+
+    @if (!string.IsNullOrWhiteSpace(_savedMsg))
+    {
+        <div class="alert alert-success">@_savedMsg</div>
+    }
+
+    <div class="grid-2">
+        <div class="card">
+            <div class="card-title">⚙️ En-tête &amp; Sections à inclure</div>
+            <div class="form-grid" style="margin-bottom:12px;">
+                <div class="field">
+                    <label>Titre du document</label>
+                    <input class="input" @bind="_reportTitle" />
+                </div>
+                <div class="field">
+                    <label>Sous-titre / Destinataire (optionnel)</label>
+                    <input class="input" @bind="_reportNote" placeholder="Ex: Entretien bancaire / Notaire" />
+                </div>
+            </div>
+
+            <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap:8px; font-size:13px;">
+                <label style="display:flex; align-items:center; gap:7px; cursor:pointer;"><input type="checkbox" @bind="_incSummary" /> Synthèse &amp; Indicateurs clés</label>
+                <label style="display:flex; align-items:center; gap:7px; cursor:pointer;"><input type="checkbox" @bind="_incAllocation" /> Répartition par type &amp; devise</label>
+                <label style="display:flex; align-items:center; gap:7px; cursor:pointer;"><input type="checkbox" @bind="_incAccounts" /> Détail établissements &amp; comptes</label>
+                <label style="display:flex; align-items:center; gap:7px; cursor:pointer;"><input type="checkbox" @bind="_incPositions" /> Détail des positions titres</label>
+                <label style="display:flex; align-items:center; gap:7px; cursor:pointer;"><input type="checkbox" @bind="_incPassive" /> Revenus passifs estimés</label>
+                <label style="display:flex; align-items:center; gap:7px; cursor:pointer;"><input type="checkbox" @bind="_incMortgages" /> Hypothèques &amp; échéances</label>
+                <label style="display:flex; align-items:center; gap:7px; cursor:pointer;"><input type="checkbox" @bind="_incPerformance" /> Performance annuelle (@_perfYear)</label>
+                <label style="display:flex; align-items:center; gap:7px; cursor:pointer;"><input type="checkbox" @bind="_incSimulators" /> Résumé SCI / Prévoyance / Héritage</label>
+            </div>
+
+            @if (_incPerformance && years.Count > 1)
+            {
+                <div class="field" style="margin-top:12px; max-width:180px;">
+                    <label>Année de performance</label>
+                    <select class="input" @bind="_perfYear">
+                        @foreach (var y in years)
+                        {
+                            <option value="@y">@y</option>
+                        }
+                    </select>
+                </div>
+            }
+        </div>
+
+        <div class="card">
+            <div class="card-title">
+                <span>🏦 Périmètre : Établissements &amp; Comptes (@_selectedAccountIds.Count / @fullVault.Accounts.Count)</span>
+                <div class="btn-row">
+                    <button type="button" class="btn btn-secondary btn-sm" @onclick="SelectAllAccounts">Tout</button>
+                    <button type="button" class="btn btn-secondary btn-sm" @onclick="ClearAllAccounts">Aucun</button>
+                </div>
+            </div>
+
+            <div style="display:flex; flex-direction:column; gap:10px; max-height:260px; overflow-y:auto; padding-right:4px;">
+                @foreach (var inst in fullVault.Institutions)
+                {
+                    var instAccs = fullVault.Accounts.Where(a => a.InstitutionId == inst.Id).ToList();
+                    if (instAccs.Count == 0) continue;
+                    var allSelected = instAccs.All(a => _selectedAccountIds.Contains(a.Id));
+
+                    <div style="background:var(--surface-2); border:1px solid var(--border); border-radius:10px; padding:8px 10px;">
+                        <label style="display:flex; align-items:center; gap:8px; font-weight:700; font-size:13px; cursor:pointer; margin-bottom:6px;">
+                            <input type="checkbox" checked="@allSelected" @onchange="e => ToggleInstitution(instAccs, (bool)(e.Value ?? false))" />
+                            <span class="dot" style="background:@inst.Color;"></span>
+                            <span>@inst.Name</span>
+                        </label>
+                        <div style="display:flex; flex-wrap:wrap; gap:8px 14px; padding-left:22px; font-size:12.5px;">
+                            @foreach (var acc in instAccs)
+                            {
+                                var a = acc;
+                                <label style="display:flex; align-items:center; gap:5px; cursor:pointer;">
+                                    <input type="checkbox" checked="@_selectedAccountIds.Contains(a.Id)" @onchange="e => ToggleAccount(a.Id, (bool)(e.Value ?? false))" />
+                                    <span>@a.Name (@a.Currency)</span>
+                                </label>
+                            }
+                        </div>
+                    </div>
+                }
+            </div>
+        </div>
+    </div>
+</div>
+
+@* --- Aperçu & Document imprimable / Export PDF --- *@
+<div class="print-sheet">
+    <div style="display:flex; justify-content:space-between; align-items:flex-start; border-bottom:2px solid var(--border); padding-bottom:14px; margin-bottom:20px; flex-wrap:wrap; gap:12px;">
+        <div style="display:flex; align-items:center; gap:12px;">
+            <img src="icon-192.png" alt="Patrimoine" class="brand-icon" />
+            <div>
+                <h2 style="margin:0; font-size:22px; letter-spacing:-0.02em;">@_reportTitle</h2>
+                @if (!string.IsNullOrWhiteSpace(_reportNote))
+                {
+                    <div style="font-size:13px; color:var(--text-muted); margin-top:2px;">@_reportNote</div>
+                }
+            </div>
+        </div>
+        <div style="text-align:right; font-size:12.5px; color:var(--text-muted);">
+            <div>Date d'édition : <strong>@DateTime.Today.ToString("dd.MM.yyyy")</strong></div>
+            <div>Devise de référence : <strong>@baseCurr</strong></div>
+            <div>Périmètre : @filteredVault.Accounts.Count compte(s) · @filteredVault.Institutions.Count établissement(s)</div>
+        </div>
+    </div>
+
+    @if (_incSummary)
+    {
+        <div class="print-section">
+            <h3 class="print-h3">1. Synthèse patrimoniale</h3>
+            <div class="grid-kpi">
+                <div class="kpi-card">
+                    <div class="kpi-label">Fortune nette consolidée</div>
+                    <div class="kpi-value">@DisplayLabels.FormatMoney(debtSummary.NetWorthBase, baseCurr)</div>
+                </div>
+                <div class="kpi-card">
+                    <div class="kpi-label">Actifs bruts</div>
+                    <div class="kpi-value">@DisplayLabels.FormatMoney(debtSummary.TotalAssetsBase, baseCurr)</div>
+                </div>
+                <div class="kpi-card">
+                    <div class="kpi-label">Dettes &amp; Hypothèques</div>
+                    <div class="kpi-value neg">@DisplayLabels.FormatMoney(-debtSummary.TotalDebtsBase, baseCurr)</div>
+                    <div class="kpi-sub">Endettement : @debtSummary.DebtToAssetRatioPercent.ToString("0.0", CultureInfo.InvariantCulture)%</div>
+                </div>
+                <div class="kpi-card">
+                    <div class="kpi-label">Revenus passifs estimés</div>
+                    <div class="kpi-value pos">@DisplayLabels.FormatMoney(passiveSummary.AnnualIncomeBase, baseCurr)/an</div>
+                    <div class="kpi-sub">~@DisplayLabels.FormatMoney(passiveSummary.MonthlyIncomeBase, baseCurr)/mois (@passiveSummary.WeightedYieldPercent.ToString("0.00", CultureInfo.InvariantCulture)%)</div>
+                </div>
+            </div>
+        </div>
+    }
+
+    @if (_incAllocation && (accountTypeRows.Count > 0 || currAlloc.Count > 0))
+    {
+        <div class="print-section grid-2">
+            <div class="card">
+                <div class="card-title">Segmentation par type de compte</div>
+                <table class="data-table">
+                    <thead>
+                        <tr><th>Type</th><th class="num">Comptes</th><th class="num">Montant (@baseCurr)</th><th class="num">Part</th></tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var r in accountTypeRows)
+                        {
+                            <tr>
+                                <td><span class="dot" style="background:@r.Color; margin-right:6px;"></span>@r.Label</td>
+                                <td class="num">@r.AccountCount</td>
+                                <td class="num @(r.IsDebt ? "neg" : "")">@DisplayLabels.FormatMoney(r.AmountBase, baseCurr)</td>
+                                <td class="num">@(r.IsDebt ? "-" : "")@r.PercentageOfAssets.ToString("0.0", CultureInfo.InvariantCulture)%</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+            <div class="card">
+                <div class="card-title">Répartition par devise</div>
+                <table class="data-table">
+                    <thead>
+                        <tr><th>Devise</th><th class="num">Montant (@baseCurr)</th><th class="num">Part</th></tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var c in currAlloc)
+                        {
+                            <tr>
+                                <td><span class="dot" style="background:@c.Color; margin-right:6px;"></span><strong>@c.Label</strong></td>
+                                <td class="num">@DisplayLabels.FormatMoney(c.Amount, baseCurr)</td>
+                                <td class="num">@c.Percentage.ToString("0.0", CultureInfo.InvariantCulture)%</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    }
+
+    @if (_incAccounts && filteredVault.Accounts.Count > 0)
+    {
+        <div class="print-section card" style="margin-bottom:18px;">
+            <div class="card-title">Détail des établissements et comptes</div>
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        <th>Établissement</th>
+                        <th>Compte</th>
+                        <th>Type</th>
+                        <th>Date relevé</th>
+                        <th class="num">Solde natif</th>
+                        <th class="num">Équiv. @baseCurr</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var inst in filteredVault.Institutions)
+                    {
+                        foreach (var acc in filteredVault.Accounts.Where(a => a.InstitutionId == inst.Id))
+                        {
+                            var snap = Analytics.GetLatestSnapshot(filteredVault, acc.Id);
+                            var isDebt = filteredVault.IsDebtAccount(acc);
+                            var valNat = snap is null ? 0m : Analytics.GetSnapshotValue(snap, acc, acc.Currency, filteredVault.ExchangeRates, signed: true, isDebtOverride: isDebt);
+                            var valBase = snap is null ? 0m : Analytics.GetSnapshotValue(snap, acc, baseCurr, filteredVault.ExchangeRates, signed: true, isDebtOverride: isDebt);
+                            <tr>
+                                <td><strong>@inst.Name</strong></td>
+                                <td>@acc.Name</td>
+                                <td>@filteredVault.GetAccountType(acc).Name</td>
+                                <td>@(snap?.Date.ToString("dd.MM.yyyy") ?? "—")</td>
+                                <td class="num @(isDebt ? "neg" : "")">@DisplayLabels.FormatMoney(valNat, acc.Currency)</td>
+                                <td class="num @(isDebt ? "neg" : "")" style="font-weight:600;">@DisplayLabels.FormatMoney(valBase, baseCurr)</td>
+                            </tr>
+                        }
+                    }
+                    <tr style="background:var(--surface-2); font-weight:700;">
+                        <td colspan="5">Total net du périmètre sélectionné</td>
+                        <td class="num">@DisplayLabels.FormatMoney(debtSummary.NetWorthBase, baseCurr)</td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+    }
+
+    @if (_incPositions)
+    {
+        var allPositions = filteredVault.Accounts
+            .Where(a => a.IsActive && !filteredVault.IsDebtAccount(a))
+            .SelectMany(acc =>
+            {
+                var snap = Analytics.GetLatestSnapshot(filteredVault, acc.Id);
+                var instName = filteredVault.Institutions.FirstOrDefault(i => i.Id == acc.InstitutionId)?.Name ?? "";
+                return (snap?.Positions ?? new()).Select(pos => (Inst: instName, Acc: acc.Name, Pos: pos, ValBase: Currency.Convert(pos.MarketValue, string.IsNullOrWhiteSpace(pos.Currency) ? acc.Currency : pos.Currency, baseCurr, filteredVault.ExchangeRates)));
+            })
+            .OrderByDescending(x => x.ValBase)
+            .ToList();
+
+        if (allPositions.Count > 0)
+        {
+            <div class="print-section card" style="margin-bottom:18px;">
+                <div class="card-title">Portefeuille titres détaillé (@allPositions.Count positions)</div>
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>Titre</th>
+                            <th>ISIN</th>
+                            <th>Compte</th>
+                            <th class="num">Qté</th>
+                            <th class="num">Cours</th>
+                            <th class="num">Valeur (@baseCurr)</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var item in allPositions)
+                        {
+                            <tr>
+                                <td><strong>@item.Pos.Name</strong> <span style="font-size:11.5px; color:var(--text-muted);">@item.Pos.Symbol</span></td>
+                                <td style="font-size:12px;">@item.Pos.Isin</td>
+                                <td style="font-size:12px; color:var(--text-muted);">@item.Inst · @item.Acc</td>
+                                <td class="num">@item.Pos.Quantity.ToString("0.####")</td>
+                                <td class="num">@DisplayLabels.FormatMoney(item.Pos.UnitPrice, item.Pos.Currency)</td>
+                                <td class="num" style="font-weight:600;">@DisplayLabels.FormatMoney(item.ValBase, baseCurr)</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    }
+
+    @if (_incPassive && passiveSummary.Items.Count > 0)
+    {
+        <div class="print-section card" style="margin-bottom:18px;">
+            <div class="card-title">Revenus passifs estimés (@DisplayLabels.FormatMoney(passiveSummary.AnnualIncomeBase, baseCurr)/an)</div>
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        <th>Source</th>
+                        <th>Établissement</th>
+                        <th class="num">Encours (@baseCurr)</th>
+                        <th class="num">Rendement</th>
+                        <th class="num">Revenu annuel (@baseCurr)</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var item in passiveSummary.Items)
+                    {
+                        <tr>
+                            <td><strong>@item.SourceName</strong></td>
+                            <td style="color:var(--text-muted);">@item.InstitutionName</td>
+                            <td class="num">@DisplayLabels.FormatMoney(item.AssetValueBase, baseCurr)</td>
+                            <td class="num">@item.YieldPercent.ToString("0.00", CultureInfo.InvariantCulture)%</td>
+                            <td class="num pos" style="font-weight:600;">@DisplayLabels.FormatMoney(item.AnnualIncomeBase, baseCurr)</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+
+    @if (_incMortgages && debtAccounts.Count > 0)
+    {
+        <div class="print-section card" style="margin-bottom:18px;">
+            <div class="card-title">Hypothèques &amp; Dettes (@DisplayLabels.FormatMoney(-debtSummary.TotalDebtsBase, baseCurr))</div>
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        <th>Tranche</th>
+                        <th>Établissement</th>
+                        <th>Catégorie</th>
+                        <th class="num">Taux</th>
+                        <th>Échéance</th>
+                        <th class="num">Capital restant dû (@baseCurr)</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var d in debtAccounts)
+                    {
+                        var inst = filteredVault.Institutions.FirstOrDefault(i => i.Id == d.InstitutionId)?.Name ?? "";
+                        var snap = Analytics.GetLatestSnapshot(filteredVault, d.Id);
+                        var cap = snap is null ? 0m : Math.Abs(Analytics.GetSnapshotValue(snap, d, baseCurr, filteredVault.ExchangeRates, signed: false, isDebtOverride: true));
+                        <tr>
+                            <td><strong>@d.Name</strong></td>
+                            <td>@inst</td>
+                            <td>@(string.IsNullOrWhiteSpace(d.DebtCategory) ? "Dette / Hypothèque" : d.DebtCategory)</td>
+                            <td class="num">@(d.InterestRate.HasValue ? $"{d.InterestRate.Value:0.00}%" : "—")</td>
+                            <td>@(d.MaturityDate?.ToString("dd.MM.yyyy") ?? "—")</td>
+                            <td class="num neg" style="font-weight:600;">@DisplayLabels.FormatMoney(-cap, baseCurr)</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+
+    @if (_incPerformance && perfInstRows.Count > 0)
+    {
+        <div class="print-section card" style="margin-bottom:18px;">
+            <div class="card-title">Performance annuelle @_perfYear (@DisplayLabels.FormatPercent(perfTotal.ReturnPercent))</div>
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        <th>Établissement</th>
+                        <th class="num">Début @_perfYear</th>
+                        <th class="num">Apports nets</th>
+                        <th class="num">Fin @_perfYear</th>
+                        <th class="num">Gain / Perte</th>
+                        <th class="num">Rendement</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var r in perfInstRows)
+                    {
+                        <tr>
+                            <td><strong>@r.Name</strong></td>
+                            <td class="num">@DisplayLabels.FormatMoney(r.StartValueBase, baseCurr)</td>
+                            <td class="num">@DisplayLabels.FormatMoney(r.NetFlowsBase, baseCurr, showSign: true)</td>
+                            <td class="num">@DisplayLabels.FormatMoney(r.EndValueBase, baseCurr)</td>
+                            <td class="num @(r.GainLossBase >= 0 ? "pos" : "neg")">@DisplayLabels.FormatMoney(r.GainLossBase, baseCurr, showSign: true)</td>
+                            <td class="num @(r.ReturnPercent >= 0 ? "pos" : "neg")" style="font-weight:700;">@DisplayLabels.FormatPercent(r.ReturnPercent)</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+
+    @if (_incSimulators)
+    {
+        var sci = fullVault.SciExit ?? new SciExitSimulation();
+        var prev = fullVault.PrevoyanceExit ?? new PrevoyanceExitSimulation();
+        var inh = fullVault.Inheritance ?? new InheritanceSimulation();
+        <div class="print-section card">
+            <div class="card-title">Synthèse des simulations enregistrées</div>
+            <ul style="margin:0; padding-left:18px; font-size:13px; line-height:1.8;">
+                <li><strong>SCI Exit (IS France) :</strong> revente simulée à @DisplayLabels.FormatMoney(sci.SalePrice, "EUR") (achat @DisplayLabels.FormatMoney(sci.PurchasePrice, "EUR"), amortissements @DisplayLabels.FormatMoney(sci.AccumulatedDepreciation, "EUR")).</li>
+                <li><strong>Prévoyance Exit (2e pilier Genève) :</strong> avoir LPP @DisplayLabels.FormatMoney(prev.LppTotalCapital, "CHF"), mix @prev.CapitalWithdrawPercent.ToString("0", CultureInfo.InvariantCulture)% capital / @(100m - prev.CapitalWithdrawPercent).ToString("0", CultureInfo.InvariantCulture)% rente, besoin net @DisplayLabels.FormatMoney(prev.TargetMonthlyNetNeed, "CHF")/mois.</li>
+                <li><strong>Héritage (FR / Genève) :</strong> @inh.Assets.Count bien(s) réparti(s) pour une masse nette de @DisplayLabels.FormatMoney(inh.Assets.Sum(a => a.NetValueChf), "CHF").</li>
+            </ul>
+        </div>
+    }
+</div>
+
+@code {
+    private string _reportTitle = "Bilan Patrimonial Consolidé";
+    private string _reportNote = "Document confidentiel — Situation patrimoniale multi-devises";
+    private bool _incSummary = true;
+    private bool _incAllocation = true;
+    private bool _incAccounts = true;
+    private bool _incPositions = true;
+    private bool _incPassive = true;
+    private bool _incMortgages = true;
+    private bool _incPerformance = true;
+    private bool _incSimulators = false;
+    private int _perfYear = DateTime.Today.Year;
+    private HashSet<string> _selectedAccountIds = new();
+    private string _savedMsg = string.Empty;
+
+    protected override void OnInitialized()
+    {
+        var cfg = VaultState.Vault.ReportConfig ?? new PdfReportConfig();
+        _reportTitle = string.IsNullOrWhiteSpace(cfg.ReportTitle) ? "Bilan Patrimonial Consolidé" : cfg.ReportTitle;
+        _reportNote = cfg.ReportNote ?? string.Empty;
+        _incSummary = cfg.IncludeSummary;
+        _incAllocation = cfg.IncludeAllocation;
+        _incAccounts = cfg.IncludeAccounts;
+        _incPositions = cfg.IncludePositions;
+        _incPassive = cfg.IncludePassive;
+        _incMortgages = cfg.IncludeMortgages;
+        _incPerformance = cfg.IncludePerformance;
+        _incSimulators = cfg.IncludeSimulators;
+        if (cfg.PerformanceYear.HasValue) _perfYear = cfg.PerformanceYear.Value;
+
+        var excluded = cfg.ExcludedAccountIds?.ToHashSet() ?? new HashSet<string>();
+        _selectedAccountIds = VaultState.Vault.Accounts
+            .Where(a => !excluded.Contains(a.Id))
+            .Select(a => a.Id)
+            .ToHashSet();
+    }
+
+    private async Task PersistReportConfigAsync()
+    {
+        var allIds = VaultState.Vault.Accounts.Select(a => a.Id);
+        VaultState.Vault.ReportConfig = new PdfReportConfig
+        {
+            ReportTitle = _reportTitle,
+            ReportNote = _reportNote,
+            IncludeSummary = _incSummary,
+            IncludeAllocation = _incAllocation,
+            IncludeAccounts = _incAccounts,
+            IncludePositions = _incPositions,
+            IncludePassive = _incPassive,
+            IncludeMortgages = _incMortgages,
+            IncludePerformance = _incPerformance,
+            IncludeSimulators = _incSimulators,
+            PerformanceYear = _perfYear,
+            ExcludedAccountIds = allIds.Where(id => !_selectedAccountIds.Contains(id)).ToList()
+        };
+        await VaultState.PersistAsync();
+    }
+
+    private async Task SaveConfigExplicit()
+    {
+        await PersistReportConfigAsync();
+        _savedMsg = "Paramètres d'export PDF sauvegardés pour vos prochains bilans (inclus dans la synchro chiffrée).";
+    }
+
+    private async Task SelectAllAccounts()
+    {
+        _selectedAccountIds = VaultState.Vault.Accounts.Select(a => a.Id).ToHashSet();
+        await PersistReportConfigAsync();
+    }
+
+    private async Task ClearAllAccounts()
+    {
+        _selectedAccountIds.Clear();
+        await PersistReportConfigAsync();
+    }
+
+    private async Task ToggleInstitution(List<Account> instAccounts, bool selected)
+    {
+        foreach (var a in instAccounts)
+        {
+            if (selected) _selectedAccountIds.Add(a.Id);
+            else _selectedAccountIds.Remove(a.Id);
+        }
+        await PersistReportConfigAsync();
+    }
+
+    private async Task ToggleAccount(string accountId, bool selected)
+    {
+        if (selected) _selectedAccountIds.Add(accountId);
+        else _selectedAccountIds.Remove(accountId);
+        await PersistReportConfigAsync();
+    }
+
+    private PatrimoineVault BuildFilteredVault(PatrimoineVault source)
+    {
+        var selectedAccounts = source.Accounts.Where(a => _selectedAccountIds.Contains(a.Id)).ToList();
+        var instIds = selectedAccounts.Select(a => a.InstitutionId).ToHashSet();
+        var accIds = selectedAccounts.Select(a => a.Id).ToHashSet();
+
+        return new PatrimoineVault
+        {
+            Version = source.Version,
+            Settings = source.Settings,
+            ExchangeRates = source.ExchangeRates,
+            AccountTypes = source.AccountTypes,
+            Institutions = source.Institutions.Where(i => instIds.Contains(i.Id)).ToList(),
+            Accounts = selectedAccounts,
+            Snapshots = source.Snapshots.Where(s => accIds.Contains(s.AccountId)).ToList(),
+            SciExit = source.SciExit,
+            PrevoyanceExit = source.PrevoyanceExit,
+            Projection = source.Projection,
+            Inheritance = source.Inheritance,
+            ReportConfig = source.ReportConfig
+        };
+    }
+
+    private async Task PrintReport()
+    {
+        await PersistReportConfigAsync();
+        var pdfName = $"RapportPatrimoine_{DateTime.Now:yyyy-MM-dd}";
+        await JS.InvokeVoidAsync("patrimoineInterop.printWithTitle", pdfName);
+    }
+}

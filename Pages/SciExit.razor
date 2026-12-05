@@ -1,0 +1,457 @@
+@page "/sci-exit"
+@using System.Globalization
+@inject VaultStateService VaultState
+@inject CurrencyService Currency
+@implements IDisposable
+
+<PageTitle>SCI Exit — Simulation Fiscale IS (FR / CH)</PageTitle>
+
+@{
+    var vault = VaultState.Vault;
+    var baseCurr = vault.Settings.BaseCurrency;
+    var s = _sim;
+
+    // --- 1. Plus-value professionnelle & IS (SCI à l'IS) ---
+    var grossBookCost = s.PurchasePrice + s.AcquisitionAndWorks;
+    var vnc = Math.Max(0m, grossBookCost - s.AccumulatedDepreciation);
+    var netSalePrice = Math.Max(0m, s.SalePrice - s.SellingCosts);
+    var taxableCapitalGain = netSalePrice - vnc;
+    var taxableProfitAfterLoss = Math.Max(0m, taxableCapitalGain - s.TaxLossCarryForward);
+
+    decimal isReducedPart = 0m;
+    decimal isNormalPart = 0m;
+    if (taxableProfitAfterLoss > 0m)
+    {
+        if (s.EligibleReducedIsRate && s.ReducedIsThreshold > 0m)
+        {
+            var reducedBase = Math.Min(taxableProfitAfterLoss, s.ReducedIsThreshold);
+            var normalBase = Math.Max(0m, taxableProfitAfterLoss - s.ReducedIsThreshold);
+            isReducedPart = reducedBase * (s.ReducedIsRate / 100m);
+            isNormalPart = normalBase * (s.NormalIsRate / 100m);
+        }
+        else
+        {
+            isNormalPart = taxableProfitAfterLoss * (s.NormalIsRate / 100m);
+        }
+    }
+    var totalIsTax = isReducedPart + isNormalPart;
+
+    // --- 2. Trésorerie & Dissolution (Boni de liquidation) ---
+    var cashAfterSaleAndIs = netSalePrice - s.RemainingBankLoan - totalIsTax + s.ExistingSciCash;
+    var totalCca = s.ShareholderFrCca + s.ShareholderChCca;
+    var grossLiquidationBoni = Math.Max(0m, cashAfterSaleAndIs - totalCca - s.ShareCapital - s.DissolutionCosts);
+    var partitionTax = grossLiquidationBoni * (s.PartitionTaxRate / 100m);
+    var distributableBoni = Math.Max(0m, grossLiquidationBoni - partitionTax);
+
+    // --- 3. Répartition & Fiscalité Associés ---
+    var frPct = Math.Clamp(s.ShareholderFrPercent, 0m, 100m);
+    var chPct = 100m - frPct;
+
+    // Associé France
+    var frCapitalRefund = s.ShareCapital * (frPct / 100m);
+    var frBoniGross = distributableBoni * (frPct / 100m);
+    var frPersonalTax = frBoniGross * (s.FrDividendTaxRate / 100m);
+    var frBoniNet = frBoniGross - frPersonalTax;
+    var frNetTotalEur = s.ShareholderFrCca + frCapitalRefund + frBoniNet;
+    var frNetTotalBase = Currency.Convert(frNetTotalEur, "EUR", baseCurr, vault.ExchangeRates);
+
+    // Associé Suisse (Convention Franco-Suisse)
+    var chCapitalRefund = s.ShareCapital * (chPct / 100m);
+    var chBoniGross = distributableBoni * (chPct / 100m);
+    var chFrWithholding = chBoniGross * (s.FrWithholdingRateForCh / 100m);
+    var chTaxableBase = chBoniGross * (s.ChQualifiedParticipation ? (s.ChTaxableDividendPercent / 100m) : 1m);
+    var chGrossDomesticTax = chTaxableBase * (s.ChMarginalTaxRate / 100m);
+    var chTaxCredit = s.ChApplyTaxCredit ? Math.Min(chFrWithholding, chGrossDomesticTax) : 0m;
+    var chNetDomesticTax = Math.Max(0m, chGrossDomesticTax - chTaxCredit);
+    var chTotalPersonalTax = chFrWithholding + chNetDomesticTax;
+    var chBoniNet = chBoniGross - chTotalPersonalTax;
+    var chNetTotalEur = s.ShareholderChCca + chCapitalRefund + chBoniNet;
+    var chNetTotalBase = Currency.Convert(chNetTotalEur, "EUR", baseCurr, vault.ExchangeRates);
+
+    var totalNetPocketEur = frNetTotalEur + chNetTotalEur;
+    var totalNetPocketBase = Currency.Convert(totalNetPocketEur, "EUR", baseCurr, vault.ExchangeRates);
+    var totalTaxesAndFeesEur = s.SellingCosts + totalIsTax + s.DissolutionCosts + partitionTax + frPersonalTax + chTotalPersonalTax;
+    var effectiveGlobalTaxPct = s.SalePrice > 0m ? ((totalIsTax + partitionTax + frPersonalTax + chTotalPersonalTax) / s.SalePrice) * 100m : 0m;
+
+    // Waterfall bars
+    var waterfallItems = new List<(string Label, decimal Amount, string Color)>
+    {
+        ("Prix vente", s.SalePrice, "#007AFF"),
+        ("Frais cession", -s.SellingCosts, "#8E8E93"),
+        ("Prêt banque", -s.RemainingBankLoan, "#FF9500"),
+        ("IS (SCI)", -totalIsTax, "#FF3B30"),
+        ("Dissol. & 2.5%", -(s.DissolutionCosts + partitionTax), "#AF52DE"),
+        ("Impôts FR+CH", -(frPersonalTax + chTotalPersonalTax), "#FF2D55"),
+        ("Net associés", totalNetPocketEur, "#34C759")
+    };
+    var wfMax = Math.Max(1m, waterfallItems.Max(w => Math.Abs(w.Amount)));
+}
+
+<div class="page-header">
+    <div>
+        <h1 class="page-title">SCI Exit (IS France)</h1>
+        <p class="page-subtitle">Simulation de cession d'un bien immobilier en France par une SCI à l'IS et dissolution (Associé France &amp; Associé Suisse)</p>
+    </div>
+    <div class="btn-row">
+        <button class="btn btn-primary" @onclick="SaveSimulation">💾 Enregistrer la simulation</button>
+    </div>
+</div>
+
+@if (!string.IsNullOrWhiteSpace(_statusMsg))
+{
+    <div class="alert alert-success">@_statusMsg</div>
+}
+
+<div class="grid-kpi">
+    <div class="kpi-card hero">
+        <div class="kpi-label">Net total en poche (FR + CH)</div>
+        <div class="kpi-value">@DisplayLabels.FormatMoney(totalNetPocketEur, "EUR")</div>
+        <div class="kpi-sub">
+            @if (baseCurr != "EUR")
+            {
+                <span>≈ @DisplayLabels.FormatMoney(totalNetPocketBase, baseCurr) · </span>
+            }
+            Pression fiscale : @effectiveGlobalTaxPct.ToString("0.0", CultureInfo.InvariantCulture)% du prix de vente
+        </div>
+    </div>
+
+    <div class="kpi-card">
+        <div class="kpi-label">Plus-value IS &amp; Impôt Société</div>
+        <div class="kpi-value neg">@DisplayLabels.FormatMoney(-totalIsTax, "EUR")</div>
+        <div class="kpi-sub">PV imposable : @DisplayLabels.FormatCompactMoney(taxableCapitalGain, "EUR") · VNC : @DisplayLabels.FormatCompactMoney(vnc, "EUR")</div>
+    </div>
+
+    <div class="kpi-card">
+        <div class="kpi-label">Net Associé France (@frPct.ToString("0.#", CultureInfo.InvariantCulture)%)</div>
+        <div class="kpi-value pos">@DisplayLabels.FormatMoney(frNetTotalEur, "EUR")</div>
+        <div class="kpi-sub">Impôt PFU : @DisplayLabels.FormatCompactMoney(frPersonalTax, "EUR") · CCA : @DisplayLabels.FormatCompactMoney(s.ShareholderFrCca, "EUR")</div>
+    </div>
+
+    <div class="kpi-card">
+        <div class="kpi-label">Net Associé Suisse (@chPct.ToString("0.#", CultureInfo.InvariantCulture)%)</div>
+        <div class="kpi-value pos">@DisplayLabels.FormatMoney(chNetTotalEur, "EUR")</div>
+        <div class="kpi-sub">
+            ≈ @DisplayLabels.FormatCompactMoney(chNetTotalBase, baseCurr) · Impôts FR+CH : @DisplayLabels.FormatCompactMoney(chTotalPersonalTax, "EUR")
+        </div>
+    </div>
+</div>
+
+@* --- Graphique Cascade (Waterfall SVG) --- *@
+<div class="card" style="margin-bottom:18px;">
+    <div class="card-title">
+        <span>Décomposition du produit de cession jusqu'au net en poche (EUR)</span>
+        <span class="badge badge-neutral">Total impôts &amp; frais : @DisplayLabels.FormatCompactMoney(totalTaxesAndFeesEur, "EUR")</span>
+    </div>
+    @{
+        const double svgW = 760;
+        const double svgH = 225;
+        const double padL = 16;
+        const double padR = 16;
+        const double padT = 26;
+        const double padB = 34;
+        var chartW = svgW - padL - padR;
+        var chartH = svgH - padT - padB;
+        var slotW = chartW / waterfallItems.Count;
+        var barW = Math.Min(68, slotW * 0.62);
+    }
+    <svg viewBox="0 0 @svgW @svgH" style="width:100%; height:auto; display:block; overflow:visible;" role="img" aria-label="Graphique cascade de sortie SCI IS">
+        <line x1="@padL" y1="@F(padT + chartH)" x2="@(svgW - padR)" y2="@F(padT + chartH)" stroke="var(--border)" stroke-width="1" />
+        @for (int i = 0; i < waterfallItems.Count; i++)
+        {
+            var item = waterfallItems[i];
+            var absVal = Math.Abs(item.Amount);
+            var h = Math.Max(4, (double)(absVal / wfMax) * chartH);
+            var cx = padL + slotW * i + slotW / 2.0;
+            var x = cx - barW / 2.0;
+            var y = padT + chartH - h;
+            var sign = item.Amount < 0m ? "-" : "";
+
+            <rect x="@F(x)" y="@F(y)" width="@F(barW)" height="@F(h)" rx="6" fill="@item.Color" opacity="0.9" />
+            @((MarkupString)$"<text x=\"{F(cx)}\" y=\"{F(y - 7)}\" text-anchor=\"middle\" font-size=\"10.5\" font-weight=\"700\" fill=\"var(--text)\">{sign}{DisplayLabels.FormatCompactMoney(absVal, "€")}</text>")
+            @((MarkupString)$"<text x=\"{F(cx)}\" y=\"{F(svgH - 12)}\" text-anchor=\"middle\" font-size=\"10.5\" font-weight=\"600\" fill=\"var(--text-muted)\">{item.Label}</text>")
+        }
+    </svg>
+</div>
+
+@* --- Paramètres de saisie --- *@
+<div class="grid-2">
+    <div class="card">
+        <div class="card-title">🏢 Bien immobilier &amp; Comptabilité SCI IS (EUR)</div>
+        <div class="form-grid">
+            <div class="field">
+                <label>Prix d'achat du bien (€)</label>
+                <input class="input" type="number" step="1000" @bind="s.PurchasePrice" @bind:event="oninput" @bind:after="ScheduleAutoSave" />
+            </div>
+            <div class="field">
+                <label>Frais d'acquisition &amp; travaux immobilisés (€)</label>
+                <input class="input" type="number" step="1000" @bind="s.AcquisitionAndWorks" @bind:event="oninput" @bind:after="ScheduleAutoSave" />
+            </div>
+            <div class="field">
+                <label>Amortissements cumulés (€)</label>
+                <input class="input" type="number" step="1000" @bind="s.AccumulatedDepreciation" @bind:event="oninput" @bind:after="ScheduleAutoSave" />
+            </div>
+            <div class="field">
+                <label>Prix hypothétique de revente (€)</label>
+                <input class="input" type="number" step="1000" @bind="s.SalePrice" @bind:event="oninput" @bind:after="ScheduleAutoSave" />
+            </div>
+            <div class="field">
+                <label>Frais de cession (agence, diagnostics…) (€)</label>
+                <input class="input" type="number" step="500" @bind="s.SellingCosts" @bind:event="oninput" @bind:after="ScheduleAutoSave" />
+            </div>
+            <div class="field">
+                <label>Emprunt bancaire restant dû (€)</label>
+                <input class="input" type="number" step="1000" @bind="s.RemainingBankLoan" @bind:event="oninput" @bind:after="ScheduleAutoSave" />
+            </div>
+            <div class="field">
+                <label>Trésorerie existante dans la SCI (€)</label>
+                <input class="input" type="number" step="500" @bind="s.ExistingSciCash" @bind:event="oninput" @bind:after="ScheduleAutoSave" />
+            </div>
+            <div class="field">
+                <label>Déficits fiscaux IS reportables (€)</label>
+                <input class="input" type="number" step="500" @bind="s.TaxLossCarryForward" @bind:event="oninput" @bind:after="ScheduleAutoSave" />
+            </div>
+        </div>
+    </div>
+
+    <div class="card">
+        <div class="card-title">👥 Capital, Comptes Associés &amp; Dissolution (EUR)</div>
+        <div class="form-grid">
+            <div class="field">
+                <label>Capital social libéré (€)</label>
+                <input class="input" type="number" step="100" @bind="s.ShareCapital" @bind:event="oninput" @bind:after="ScheduleAutoSave" />
+            </div>
+            <div class="field">
+                <label>Part Associé France (%) — Suisse : @chPct.ToString("0.#", CultureInfo.InvariantCulture)%</label>
+                <input class="input" type="number" min="0" max="100" step="1" @bind="s.ShareholderFrPercent" @bind:event="oninput" @bind:after="ScheduleAutoSave" />
+            </div>
+            <div class="field">
+                <label>Compte courant associé — France (€)</label>
+                <input class="input" type="number" step="1000" @bind="s.ShareholderFrCca" @bind:event="oninput" @bind:after="ScheduleAutoSave" />
+            </div>
+            <div class="field">
+                <label>Compte courant associé — Suisse (€)</label>
+                <input class="input" type="number" step="1000" @bind="s.ShareholderChCca" @bind:event="oninput" @bind:after="ScheduleAutoSave" />
+            </div>
+            <div class="field">
+                <label>Frais de dissolution / liquidation (€)</label>
+                <input class="input" type="number" step="250" @bind="s.DissolutionCosts" @bind:event="oninput" @bind:after="ScheduleAutoSave" />
+            </div>
+            <div class="field">
+                <label>Droit de partage sur boni (%)</label>
+                <input class="input" type="number" step="0.1" @bind="s.PartitionTaxRate" @bind:event="oninput" @bind:after="ScheduleAutoSave" />
+            </div>
+        </div>
+
+        <div style="margin-top:14px; padding-top:12px; border-top:1px solid var(--border);">
+            <div style="font-size:12.5px; font-weight:700; margin-bottom:8px;">Paramètres IS &amp; Fiscalité Associés</div>
+            <label style="display:flex; align-items:center; gap:8px; font-size:13px; margin-bottom:10px; cursor:pointer;">
+                <input type="checkbox" @bind="s.EligibleReducedIsRate" @bind:after="ScheduleAutoSave" />
+                Éligible taux réduit PME IS (@s.ReducedIsRate% jusqu'à @DisplayLabels.FormatCompactMoney(s.ReducedIsThreshold, "€"), puis @s.NormalIsRate%)
+            </label>
+            <div class="form-grid">
+                <div class="field">
+                    <label>Impôt Associé FR sur boni (PFU %)</label>
+                    <input class="input" type="number" step="0.5" @bind="s.FrDividendTaxRate" @bind:event="oninput" @bind:after="ScheduleAutoSave" />
+                </div>
+                <div class="field">
+                    <label>Retenue source FR sur boni CH (%)</label>
+                    <input class="input" type="number" step="0.5" @bind="s.FrWithholdingRateForCh" @bind:event="oninput" @bind:after="ScheduleAutoSave" />
+                </div>
+                <div class="field">
+                    <label>Taux marginal impôt Suisse (%)</label>
+                    <input class="input" type="number" step="0.5" @bind="s.ChMarginalTaxRate" @bind:event="oninput" @bind:after="ScheduleAutoSave" />
+                </div>
+                <div class="field">
+                    <label>Quote-part imposable CH (% si ≥10%)</label>
+                    <input class="input" type="number" step="5" @bind="s.ChTaxableDividendPercent" @bind:event="oninput" @bind:after="ScheduleAutoSave" disabled="@(!s.ChQualifiedParticipation)" />
+                </div>
+            </div>
+            <div style="display:flex; flex-wrap:wrap; gap:14px; margin-top:10px; font-size:12.5px;">
+                <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+                    <input type="checkbox" @bind="s.ChQualifiedParticipation" @bind:after="ScheduleAutoSave" />
+                    Participation qualifiée ≥ 10% (Suisse)
+                </label>
+                <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+                    <input type="checkbox" @bind="s.ChApplyTaxCredit" @bind:after="ScheduleAutoSave" />
+                    Imputation retenue FR (conv. franco-suisse)
+                </label>
+            </div>
+        </div>
+    </div>
+</div>
+
+@* --- Résultats détaillés : Société + Comparatif Associé FR vs Associé CH --- *@
+<div class="grid-2">
+    <div class="card">
+        <div class="card-title">1. Niveau SCI à l'IS (Vente &amp; Liquidation)</div>
+        <table class="data-table">
+            <tbody>
+                <tr>
+                    <td>Prix de revient brut (achat + travaux/frais)</td>
+                    <td class="num">@DisplayLabels.FormatMoney(grossBookCost, "EUR")</td>
+                </tr>
+                <tr>
+                    <td>− Amortissements cumulés</td>
+                    <td class="num neg">@DisplayLabels.FormatMoney(-s.AccumulatedDepreciation, "EUR")</td>
+                </tr>
+                <tr style="font-weight:600;">
+                    <td>= Valeur Nette Comptable (VNC)</td>
+                    <td class="num">@DisplayLabels.FormatMoney(vnc, "EUR")</td>
+                </tr>
+                <tr>
+                    <td>Prix de cession net (vente − frais cession)</td>
+                    <td class="num">@DisplayLabels.FormatMoney(netSalePrice, "EUR")</td>
+                </tr>
+                <tr style="font-weight:600;">
+                    <td>= Plus-value professionnelle imposable</td>
+                    <td class="num @(taxableCapitalGain >= 0m ? "pos" : "neg")">@DisplayLabels.FormatMoney(taxableCapitalGain, "EUR")</td>
+                </tr>
+                <tr>
+                    <td>IS taux réduit (@s.ReducedIsRate%) + taux normal (@s.NormalIsRate%)</td>
+                    <td class="num neg" style="font-weight:700;">@DisplayLabels.FormatMoney(-totalIsTax, "EUR")</td>
+                </tr>
+                <tr>
+                    <td>Trésorerie disponible après prêt &amp; IS</td>
+                    <td class="num">@DisplayLabels.FormatMoney(cashAfterSaleAndIs, "EUR")</td>
+                </tr>
+                <tr>
+                    <td>− Remboursement CCA total (franchise d'impôt)</td>
+                    <td class="num">@DisplayLabels.FormatMoney(-totalCca, "EUR")</td>
+                </tr>
+                <tr>
+                    <td>− Remboursement capital social + frais dissolution</td>
+                    <td class="num">@DisplayLabels.FormatMoney(-(s.ShareCapital + s.DissolutionCosts), "EUR")</td>
+                </tr>
+                <tr>
+                    <td>= Boni de liquidation brut</td>
+                    <td class="num">@DisplayLabels.FormatMoney(grossLiquidationBoni, "EUR")</td>
+                </tr>
+                <tr>
+                    <td>− Droit de partage (@s.PartitionTaxRate%)</td>
+                    <td class="num neg">@DisplayLabels.FormatMoney(-partitionTax, "EUR")</td>
+                </tr>
+                <tr style="background:var(--surface-2); font-weight:700;">
+                    <td>= Boni de liquidation net distribuable</td>
+                    <td class="num pos">@DisplayLabels.FormatMoney(distributableBoni, "EUR")</td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
+
+    <div class="card">
+        <div class="card-title">2. Niveau Associés : France vs Suisse</div>
+        <div class="table-wrap">
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        <th>Poste (EUR)</th>
+                        <th class="num">🇫🇷 Associé FR (@frPct.ToString("0.#", CultureInfo.InvariantCulture)%)</th>
+                        <th class="num">🇨🇭 Associé CH (@chPct.ToString("0.#", CultureInfo.InvariantCulture)%)</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr>
+                        <td>Remboursement CCA (0% impôt)</td>
+                        <td class="num">@DisplayLabels.FormatMoney(s.ShareholderFrCca, "EUR")</td>
+                        <td class="num">@DisplayLabels.FormatMoney(s.ShareholderChCca, "EUR")</td>
+                    </tr>
+                    <tr>
+                        <td>Remboursement capital (0% impôt)</td>
+                        <td class="num">@DisplayLabels.FormatMoney(frCapitalRefund, "EUR")</td>
+                        <td class="num">@DisplayLabels.FormatMoney(chCapitalRefund, "EUR")</td>
+                    </tr>
+                    <tr style="font-weight:600;">
+                        <td>Quote-part boni distribuable</td>
+                        <td class="num">@DisplayLabels.FormatMoney(frBoniGross, "EUR")</td>
+                        <td class="num">@DisplayLabels.FormatMoney(chBoniGross, "EUR")</td>
+                    </tr>
+                    <tr>
+                        <td>Retenue à la source France (@s.FrWithholdingRateForCh%)</td>
+                        <td class="num" style="color:var(--text-muted);">—</td>
+                        <td class="num neg">@DisplayLabels.FormatMoney(-chFrWithholding, "EUR")</td>
+                    </tr>
+                    <tr>
+                        <td>Impôt personnel (PFU FR / Impôt net CH)</td>
+                        <td class="num neg">@DisplayLabels.FormatMoney(-frPersonalTax, "EUR")</td>
+                        <td class="num neg">@DisplayLabels.FormatMoney(-chNetDomesticTax, "EUR")</td>
+                    </tr>
+                    @if (s.ChApplyTaxCredit && chTaxCredit > 0m)
+                    {
+                        <tr>
+                            <td style="font-size:12px; color:var(--text-muted);">dont crédit d'impôt imputé en CH</td>
+                            <td class="num" style="color:var(--text-muted);">—</td>
+                            <td class="num pos" style="font-size:12px;">+@DisplayLabels.FormatMoney(chTaxCredit, "EUR")</td>
+                        </tr>
+                    }
+                    <tr style="font-weight:600;">
+                        <td>Total impôts personnels sur boni</td>
+                        <td class="num neg">@DisplayLabels.FormatMoney(-frPersonalTax, "EUR")</td>
+                        <td class="num neg">@DisplayLabels.FormatMoney(-chTotalPersonalTax, "EUR")</td>
+                    </tr>
+                    <tr style="background:var(--surface-2); font-weight:700;">
+                        <td>Net final en poche (EUR)</td>
+                        <td class="num pos">@DisplayLabels.FormatMoney(frNetTotalEur, "EUR")</td>
+                        <td class="num pos">@DisplayLabels.FormatMoney(chNetTotalEur, "EUR")</td>
+                    </tr>
+                    @if (baseCurr != "EUR")
+                    {
+                        <tr style="font-weight:600;">
+                            <td>Équivalent en @baseCurr</td>
+                            <td class="num">@DisplayLabels.FormatMoney(frNetTotalBase, baseCurr)</td>
+                            <td class="num">@DisplayLabels.FormatMoney(chNetTotalBase, baseCurr)</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+        <p style="font-size:11.5px; color:var(--text-muted); margin:12px 0 0;">
+            Simulation indicative (SCI à l'IS en France, convention fiscale franco-suisse art. 11 sur dividendes / boni de liquidation). À valider avec un expert-comptable ou fiscaliste avant toute opération.
+        </p>
+    </div>
+</div>
+
+@code {
+    private SciExitSimulation _sim = new();
+    private string _statusMsg = string.Empty;
+    private CancellationTokenSource? _autoSaveCts;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await VaultState.EnsureLoadedAsync();
+        _sim = VaultState.Vault.SciExit ?? new SciExitSimulation();
+    }
+
+    private async Task ScheduleAutoSave()
+    {
+        _autoSaveCts?.Cancel();
+        _autoSaveCts?.Dispose();
+        _autoSaveCts = new CancellationTokenSource();
+        var token = _autoSaveCts.Token;
+
+        try
+        {
+            await Task.Delay(500, token);
+            VaultState.Vault.SciExit = _sim;
+            await VaultState.PersistAsync();
+            _statusMsg = "Modifications sauvegardées automatiquement dans votre coffre local.";
+            await InvokeAsync(StateHasChanged);
+        }
+        catch (TaskCanceledException) { }
+    }
+
+    private async Task SaveSimulation()
+    {
+        _autoSaveCts?.Cancel();
+        VaultState.Vault.SciExit = _sim;
+        await VaultState.PersistAsync();
+        _statusMsg = "Simulation SCI Exit enregistrée dans votre coffre local.";
+    }
+
+    public void Dispose()
+    {
+        _autoSaveCts?.Cancel();
+        _autoSaveCts?.Dispose();
+    }
+
+    private static string F(double v) => v.ToString("0.##", CultureInfo.InvariantCulture);
+}

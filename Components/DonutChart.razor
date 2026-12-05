@@ -1,0 +1,60 @@
+@using System.Globalization
+
+@if (Slices is null || Slices.Count == 0)
+{
+    <div style="padding: 28px 10px; text-align:center; color:var(--text-muted); font-size:13px;">
+        Aucune donnée disponible.
+    </div>
+}
+else
+{
+    <div style="display:flex; align-items:center; gap:20px; flex-wrap:wrap;">
+        <svg viewBox="0 0 160 160" style="width:146px; height:146px; flex-shrink:0;" role="img" aria-label="Graphique de répartition">
+            @{
+                const double r = 58;
+                const double c = 2 * Math.PI * r;
+                double offset = 0;
+            }
+            <circle cx="80" cy="80" r="@r" fill="none" stroke="var(--surface-2)" stroke-width="20" />
+            @foreach (var slice in Slices)
+            {
+                var pct = (double)Math.Max(0m, slice.Percentage) / 100.0;
+                var dash = pct * c;
+                var gap = Math.Max(0, c - dash);
+                <circle cx="80" cy="80" r="@r"
+                        fill="none"
+                        stroke="@slice.Color"
+                        stroke-width="20"
+                        stroke-dasharray="@($"{F(dash)} {F(gap)}")"
+                        stroke-dashoffset="@F(-offset)"
+                        transform="rotate(-90 80 80)" />
+                offset += dash;
+            }
+            @((MarkupString)$"<text x=\"80\" y=\"76\" text-anchor=\"middle\" font-size=\"11\" fill=\"var(--text-muted)\">{Slices.Count} {(Slices.Count > 1 ? "segments" : "segment")}</text>")
+            @((MarkupString)$"<text x=\"80\" y=\"93\" text-anchor=\"middle\" font-size=\"12.5\" font-weight=\"700\" fill=\"var(--text)\">{DisplayLabels.FormatCompactMoney(Slices.Sum(s => s.Amount), BaseCurrency)}</text>")
+        </svg>
+
+        <div style="flex:1; min-width:165px; display:flex; flex-direction:column; gap:8px;">
+            @foreach (var slice in Slices)
+            {
+                <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; font-size:13px;">
+                    <div style="display:flex; align-items:center; gap:8px; min-width:0;">
+                        <span class="dot" style="background:@slice.Color;"></span>
+                        <span style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-weight:500;">@slice.Label</span>
+                    </div>
+                    <div style="text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap;">
+                        <span style="font-weight:600;">@slice.Percentage.ToString("0.0", CultureInfo.InvariantCulture)%</span>
+                        <span style="color:var(--text-muted); font-size:12px; margin-left:6px;">@DisplayLabels.FormatCompactMoney(slice.Amount, BaseCurrency)</span>
+                    </div>
+                </div>
+            }
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public List<AllocationSlice> Slices { get; set; } = new();
+    [Parameter] public string BaseCurrency { get; set; } = "CHF";
+
+    private static string F(double v) => v.ToString("0.##", CultureInfo.InvariantCulture);
+}

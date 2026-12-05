@@ -1,0 +1,118 @@
+@inject AppLockService AppLock
+
+<div class="lock-screen">
+    <div class="lock-card">
+        <img src="icon-192.png" alt="Patrimoine" class="lock-logo" />
+        <h2 class="lock-title">Patrimoine verrouillé</h2>
+        <p class="lock-sub">
+            @(AppLock.Config.BiometricEnabled
+                ? $"Déverrouillez avec {AppLock.Capabilities.Label} ou votre code PIN"
+                : "Saisissez votre code PIN pour accéder à vos comptes")
+        </p>
+
+        @if (!string.IsNullOrWhiteSpace(_error))
+        {
+            <div class="alert alert-error" style="text-align:left; margin-bottom:14px;">@_error</div>
+        }
+
+        @if (AppLock.Config.BiometricEnabled)
+        {
+            <button class="btn btn-primary lock-bio-btn" disabled="@_isBusy" @onclick="TriggerBiometric">
+                <span style="font-size:20px;">@(AppLock.Capabilities.IsIOS ? "☺︎" : "☝︎")</span>
+                <span>@(_isBusy ? "Vérification en cours…" : $"Déverrouiller avec {AppLock.Capabilities.Label}")</span>
+            </button>
+        }
+
+        <div class="pin-dots" aria-label="Code PIN saisi">
+            @for (int i = 0; i < Math.Max(4, _pin.Length); i++)
+            {
+                <span class="pin-dot @(i < _pin.Length ? "filled" : "")"></span>
+            }
+        </div>
+
+        <div class="pin-keypad">
+            @foreach (var digit in new[] { "1", "2", "3", "4", "5", "6", "7", "8", "9" })
+            {
+                var d = digit;
+                <button type="button" class="pin-key" @onclick="() => AppendDigit(d)">@d</button>
+            }
+            <button type="button" class="pin-key pin-key-muted" @onclick="ClearPin" title="Effacer">C</button>
+            <button type="button" class="pin-key" @onclick='() => AppendDigit("0")'>0</button>
+            <button type="button" class="pin-key pin-key-muted" @onclick="Backspace" title="Supprimer">⌫</button>
+        </div>
+
+        <button class="btn btn-secondary" style="width:100%; margin-top:12px;" disabled="@(_pin.Length < 4 || _isBusy)" @onclick="SubmitPin">
+            Valider le code PIN
+        </button>
+    </div>
+</div>
+
+@code {
+    private string _pin = string.Empty;
+    private string _error = string.Empty;
+    private bool _isBusy;
+    private bool _autoPrompted;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender && !_autoPrompted && AppLock.Config.BiometricEnabled)
+        {
+            _autoPrompted = true;
+            // Small delay so the lock UI paints cleanly before Face ID / Touch ID prompt
+            await Task.Delay(250);
+            await TriggerBiometric();
+        }
+    }
+
+    private async Task TriggerBiometric()
+    {
+        if (_isBusy) return;
+        _isBusy = true;
+        _error = string.Empty;
+        StateHasChanged();
+
+        var (ok, err) = await AppLock.UnlockWithBiometricAsync();
+        if (!ok)
+            _error = err;
+
+        _isBusy = false;
+        StateHasChanged();
+    }
+
+    private async Task AppendDigit(string d)
+    {
+        if (_pin.Length >= 8) return;
+        _error = string.Empty;
+        _pin += d;
+
+        if (_pin.Length == 4 || _pin.Length == 6)
+        {
+            var (ok, _) = await AppLock.UnlockWithPinAsync(_pin);
+            if (ok) _pin = string.Empty;
+        }
+    }
+
+    private void Backspace()
+    {
+        if (_pin.Length > 0)
+            _pin = _pin[..^1];
+    }
+
+    private void ClearPin()
+    {
+        _pin = string.Empty;
+        _error = string.Empty;
+    }
+
+    private async Task SubmitPin()
+    {
+        _isBusy = true;
+        var (ok, err) = await AppLock.UnlockWithPinAsync(_pin);
+        if (!ok)
+        {
+            _error = err;
+            _pin = string.Empty;
+        }
+        _isBusy = false;
+    }
+}

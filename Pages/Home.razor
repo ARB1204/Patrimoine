@@ -1,0 +1,271 @@
+﻿@page "/"
+@inject VaultStateService VaultState
+@inject PortfolioAnalyticsService Analytics
+@inject CurrencyService Currency
+@inject NavigationManager Nav
+
+<PageTitle>Synthèse — Patrimoine</PageTitle>
+
+@{
+    var vault = VaultState.Vault;
+    var baseCurr = vault.Settings.BaseCurrency;
+    var debtSummary = Analytics.GetDebtSummary(vault);
+    var passiveSummary = Analytics.GetPassiveIncomeSummary(vault);
+    var netWorth = debtSummary.NetWorthBase;
+    var timeline = Analytics.BuildWealthTimeline(vault);
+    var years = Analytics.GetAvailableYears(vault);
+    var latestYear = years.FirstOrDefault(DateTime.Today.Year);
+    var ytdPerf = Analytics.GetPortfolioAnnualPerformance(vault, latestYear);
+    var accountTypeAlloc = Analytics.GetAccountTypeAllocation(vault);
+    var accountTypeRows = Analytics.GetAccountTypeSegmentation(vault);
+    var instAlloc = Analytics.GetInstitutionAllocation(vault);
+    var currAlloc = Analytics.GetCurrencyAllocation(vault);
+    var classAlloc = Analytics.GetAssetClassAllocation(vault);
+}
+
+<div class="page-header">
+    <div>
+        <h1 class="page-title">Synthèse</h1>
+        <p class="page-subtitle">Vue consolidée multi-devises en @baseCurr · Segmentation par type de compte</p>
+    </div>
+    <div class="btn-row">
+        <button class="btn btn-primary" @onclick='() => Nav.NavigateTo("scanner")'>
+            📷 Scanner un relevé
+        </button>
+        <button class="btn btn-secondary" @onclick='() => Nav.NavigateTo("rapport")'>
+            📄 Bilan PDF
+        </button>
+        <button class="btn btn-secondary" @onclick='() => Nav.NavigateTo("comptes")'>
+            + Compte / Hypothèque
+        </button>
+    </div>
+</div>
+
+<div class="grid-kpi">
+    <div class="kpi-card hero">
+        <div class="kpi-label">Fortune nette consolidée</div>
+        <div class="kpi-value">@DisplayLabels.FormatMoney(netWorth, baseCurr)</div>
+        <div class="kpi-sub">@vault.Accounts.Count(a => a.IsActive) comptes · @vault.Institutions.Count établissements</div>
+    </div>
+
+    <div class="kpi-card">
+        <div class="kpi-label">Actifs bruts &amp; Revenus passifs</div>
+        <div class="kpi-value">@DisplayLabels.FormatMoney(debtSummary.TotalAssetsBase, baseCurr)</div>
+        <div class="kpi-sub">
+            @if (passiveSummary.AnnualIncomeBase > 0m)
+            {
+                <span>Revenu passif : ~@DisplayLabels.FormatCompactMoney(passiveSummary.AnnualIncomeBase, baseCurr)/an (@passiveSummary.WeightedYieldPercent.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)%)</span>
+            }
+            else
+            {
+                <span>@accountTypeAlloc.Count types d'actifs · @currAlloc.Count devises</span>
+            }
+        </div>
+    </div>
+
+    <div class="kpi-card">
+        <div class="kpi-label">Dettes &amp; Hypothèques</div>
+        <div class="kpi-value @(debtSummary.TotalDebtsBase > 0m ? "neg" : "")">
+            @(debtSummary.TotalDebtsBase > 0m
+                ? DisplayLabels.FormatMoney(-debtSummary.TotalDebtsBase, baseCurr)
+                : DisplayLabels.FormatMoney(0m, baseCurr))
+        </div>
+        <div class="kpi-sub">
+            @if (debtSummary.TotalDebtsBase > 0m)
+            {
+                <span>Endettement @debtSummary.DebtToAssetRatioPercent.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)% · Intérêts ~@DisplayLabels.FormatCompactMoney(debtSummary.EstimatedAnnualInterestBase, baseCurr)/an</span>
+            }
+            else
+            {
+                <span>Aucune dette active</span>
+            }
+        </div>
+    </div>
+
+    <div class="kpi-card">
+        <div class="kpi-label">Performance @latestYear</div>
+        <div class="kpi-value @(ytdPerf.ReturnPercent >= 0 ? "pos" : "neg")">
+            @DisplayLabels.FormatPercent(ytdPerf.ReturnPercent)
+        </div>
+        <div class="kpi-sub">Gain : @DisplayLabels.FormatMoney(ytdPerf.GainLossBase, baseCurr, showSign: true)</div>
+    </div>
+</div>
+
+@* --- Segmentation principale par Type de compte --- *@
+<div class="grid-2">
+    <div class="card">
+        <div class="card-title">
+            <span>Répartition par type de compte</span>
+            <span class="badge badge-accent">Actifs bruts</span>
+        </div>
+        <DonutChart Slices="accountTypeAlloc" BaseCurrency="@baseCurr" />
+    </div>
+
+    <div class="card">
+        <div class="card-title">
+            <span>Segmentation par type de compte</span>
+            <a href="comptes" style="font-size:13px; color:var(--accent); text-decoration:none; font-weight:600;">Gérer →</a>
+        </div>
+        @if (accountTypeRows.Count == 0)
+        {
+            <div style="color:var(--text-muted); font-size:13.5px; padding:12px 0;">
+                Aucun compte actif enregistré.
+            </div>
+        }
+        else
+        {
+            <div class="table-wrap">
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>Type de compte</th>
+                            <th class="num">Comptes</th>
+                            <th class="num">Montant (@baseCurr)</th>
+                            <th class="num">Part</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var row in accountTypeRows)
+                        {
+                            <tr>
+                                <td>
+                                    <div style="display:flex; align-items:center; gap:8px;">
+                                        <span class="dot" style="background:@row.Color;"></span>
+                                        <span style="font-weight:600;">@row.Label</span>
+                                    </div>
+                                </td>
+                                <td class="num" style="color:var(--text-muted);">@row.AccountCount</td>
+                                <td class="num @(row.IsDebt ? "neg" : "")" style="font-weight:600;">
+                                    @DisplayLabels.FormatMoney(row.AmountBase, baseCurr)
+                                </td>
+                                <td class="num">
+                                    <span class="badge @(row.IsDebt ? "badge-neg" : "badge-neutral")">
+                                        @(row.IsDebt ? "-" : "")@row.PercentageOfAssets.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)%
+                                    </span>
+                                </td>
+                            </tr>
+                        }
+                        <tr style="background:var(--surface-2); font-weight:700;">
+                            <td>Fortune nette consolidée</td>
+                            <td class="num">@vault.Accounts.Count(a => a.IsActive)</td>
+                            <td class="num">@DisplayLabels.FormatMoney(netWorth, baseCurr)</td>
+                            <td class="num">100%</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        }
+    </div>
+</div>
+
+<div class="card" style="margin-bottom: 18px;">
+    <div class="card-title">
+        <span>Évolution de la fortune nette dans le temps</span>
+        <span class="badge badge-neutral">@timeline.Count points</span>
+    </div>
+    <WealthLineChart Points="timeline" BaseCurrency="@baseCurr" />
+</div>
+
+<div class="grid-3">
+    <div class="card">
+        <div class="card-title">Par établissement</div>
+        <DonutChart Slices="instAlloc" BaseCurrency="@baseCurr" />
+    </div>
+    <div class="card">
+        <div class="card-title">Par devise</div>
+        <DonutChart Slices="currAlloc" BaseCurrency="@baseCurr" />
+    </div>
+    <div class="card">
+        <div class="card-title">Par classe d'actifs</div>
+        <DonutChart Slices="classAlloc" BaseCurrency="@baseCurr" />
+    </div>
+</div>
+
+<div class="card">
+    <div class="card-title">
+        <span>Principales positions consolidées</span>
+        <a href="comptes" style="font-size:13px; color:var(--accent); text-decoration:none; font-weight:600;">Voir tout →</a>
+    </div>
+    @{
+        var topHoldings = GetConsolidatedHoldings(vault, baseCurr).Take(8).ToList();
+    }
+    @if (topHoldings.Count == 0)
+    {
+        <div style="color:var(--text-muted); font-size:13.5px; padding:12px 0;">
+            Aucune position titre enregistrée pour le moment.
+        </div>
+    }
+    else
+    {
+        <div class="table-wrap">
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        <th>Titre</th>
+                        <th>Classe</th>
+                        <th class="num">Quantité</th>
+                        <th class="num">Devise</th>
+                        <th class="num">Valeur (@baseCurr)</th>
+                        <th class="num">Poids (actifs)</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var h in topHoldings)
+                    {
+                        var weight = debtSummary.TotalAssetsBase > 0m ? (h.ValueBase / debtSummary.TotalAssetsBase) * 100m : 0m;
+                        <tr>
+                            <td>
+                                <div style="font-weight:600;">@h.Name</div>
+                                <div style="font-size:11.5px; color:var(--text-muted);">
+                                    @h.Symbol @(!string.IsNullOrWhiteSpace(h.Isin) ? $"· {h.Isin}" : "")
+                                </div>
+                            </td>
+                            <td><span class="badge badge-neutral">@DisplayLabels.AssetClassLabel(h.AssetClass)</span></td>
+                            <td class="num">@h.Quantity.ToString("0.####")</td>
+                            <td class="num">@h.Currency</td>
+                            <td class="num" style="font-weight:600;">@DisplayLabels.FormatMoney(h.ValueBase, baseCurr)</td>
+                            <td class="num">@weight.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)%</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+</div>
+
+@code {
+    private sealed record HoldingRow(string Symbol, string Isin, string Name, AssetClass AssetClass, string Currency, decimal Quantity, decimal ValueBase);
+
+    private List<HoldingRow> GetConsolidatedHoldings(PatrimoineVault vault, string baseCurr)
+    {
+        var all = new List<HoldingRow>();
+        foreach (var account in vault.Accounts.Where(a => a.IsActive && !vault.IsDebtAccount(a)))
+        {
+            var snap = Analytics.GetLatestSnapshot(vault, account.Id);
+            if (snap is null) continue;
+            foreach (var p in snap.Positions)
+            {
+                var pCurr = string.IsNullOrWhiteSpace(p.Currency) ? account.Currency : p.Currency;
+                var valBase = Currency.Convert(p.MarketValue, pCurr, baseCurr, vault.ExchangeRates);
+                all.Add(new HoldingRow(p.Symbol, p.Isin, p.Name, p.AssetClass, pCurr, p.Quantity, valBase));
+            }
+        }
+
+        return all
+            .GroupBy(h => !string.IsNullOrWhiteSpace(h.Isin) ? h.Isin : (!string.IsNullOrWhiteSpace(h.Symbol) ? h.Symbol : h.Name))
+            .Select(g =>
+            {
+                var first = g.First();
+                return new HoldingRow(
+                    first.Symbol,
+                    first.Isin,
+                    first.Name,
+                    first.AssetClass,
+                    first.Currency,
+                    g.Sum(x => x.Quantity),
+                    g.Sum(x => x.ValueBase));
+            })
+            .OrderByDescending(h => h.ValueBase)
+            .ToList();
+    }
+}

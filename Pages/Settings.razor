@@ -1,0 +1,847 @@
+@page "/reglages"
+@inject VaultStateService VaultState
+@inject CurrencyService Currency
+@inject AppLockService AppLock
+@inject ExcelVaultService ExcelService
+@inject SecurityPriceService PriceService
+@inject IJSRuntime JS
+
+<PageTitle>Réglages & Sync — Patrimoine</PageTitle>
+
+@{
+    var vault = VaultState.Vault;
+}
+
+<div class="page-header">
+    <div>
+        <h1 class="page-title">Réglages &amp; Synchronisation</h1>
+        <p class="page-subtitle">Sécurité biométrique, devise de référence, taux de change, IA et coffre chiffré iCloud Drive · <strong>v@(typeof(App).Assembly.GetName().Version?.ToString(3) ?? "1.1.0")</strong></p>
+    </div>
+</div>
+
+@if (!string.IsNullOrWhiteSpace(_bannerMessage))
+{
+    <div class="alert @(_bannerIsError ? "alert-error" : "alert-success")">@_bannerMessage</div>
+}
+
+@* --- Sécurité : Face ID (iPhone) / Touch ID (macOS) & Code PIN --- *@
+<div class="card" style="margin-bottom: 18px;">
+    <div class="card-title">
+        <span>🔐 Verrouillage de l'application (Face ID / Touch ID)</span>
+        @if (AppLock.Config.IsEnabled)
+        {
+            <span class="badge badge-pos">
+                @(AppLock.Config.BiometricEnabled ? $"Actif · {AppLock.Capabilities.Label}" : "Actif · Code PIN")
+            </span>
+        }
+        else
+        {
+            <span class="badge badge-neutral">Désactivé</span>
+        }
+    </div>
+
+    <p style="font-size:13px; color:var(--text-muted); margin-top:0;">
+        Protège l'accès local à votre fortune via l'authentification biométrique native Apple (<strong>Face ID</strong> sur iPhone, <strong>Touch ID</strong> sur macOS via WebAuthn/Secure Enclave) avec un code PIN de secours.
+        Ce réglage est propre à chaque appareil.
+    </p>
+
+    @if (!AppLock.Capabilities.Available && !string.IsNullOrWhiteSpace(AppLock.Capabilities.Reason))
+    {
+        <div class="alert alert-warn" style="margin-bottom:12px;">
+            ℹ️ @AppLock.Capabilities.Reason Vous pouvez néanmoins activer le verrouillage par code PIN sur cet appareil.
+        </div>
+    }
+
+    @if (!AppLock.Config.IsEnabled)
+    {
+        <div class="form-grid" style="margin-bottom:12px;">
+            <div class="field">
+                <label>Code PIN de secours (4 à 8 chiffres)</label>
+                <input class="input" type="password" inputmode="numeric" maxlength="8" @bind="_newPin" placeholder="Ex: 1234" />
+            </div>
+            <div class="field">
+                <label>Confirmer le code PIN</label>
+                <input class="input" type="password" inputmode="numeric" maxlength="8" @bind="_confirmPin" placeholder="Confirmez le PIN" />
+            </div>
+            <div class="field">
+                <label>Verrouillage automatique (arrière-plan)</label>
+                <select class="input" @bind="_autoLockMinutes">
+                    <option value="0">Immédiat</option>
+                    <option value="1">Après 1 minute</option>
+                    <option value="5">Après 5 minutes</option>
+                    <option value="15">Après 15 minutes</option>
+                    <option value="-1">Manuel uniquement</option>
+                </select>
+            </div>
+        </div>
+
+        <div class="btn-row">
+            @if (AppLock.Capabilities.Available)
+            {
+                <button class="btn btn-primary" disabled="@_isConfiguringLock" @onclick="() => EnableLock(true)">
+                    @(AppLock.Capabilities.IsIOS ? "☺︎" : "☝︎") Activer @AppLock.Capabilities.Label + PIN
+                </button>
+            }
+            <button class="btn btn-secondary" disabled="@_isConfiguringLock" @onclick="() => EnableLock(false)">
+                Activer par code PIN uniquement
+            </button>
+        </div>
+    }
+    else
+    {
+        <div class="form-grid" style="margin-bottom:14px;">
+            <div class="field">
+                <label>Verrouillage automatique (retour arrière-plan)</label>
+                <select class="input" value="@AppLock.Config.AutoLockMinutes" @onchange="OnAutoLockChanged">
+                    <option value="0">Immédiat</option>
+                    <option value="1">Après 1 minute</option>
+                    <option value="5">Après 5 minutes</option>
+                    <option value="15">Après 15 minutes</option>
+                    <option value="-1">Manuel uniquement</option>
+                </select>
+            </div>
+        </div>
+
+        <div class="btn-row">
+            <button class="btn btn-primary" @onclick="() => AppLock.LockNow()">
+                🔒 Tester / Verrouiller maintenant
+            </button>
+            <button class="btn btn-danger" @onclick="DisableLock">
+                Désactiver le verrouillage
+            </button>
+        </div>
+    }
+</div>
+
+<div class="grid-2">
+    @* --- Synchronisation chiffrée iCloud Drive --- *@
+    <div class="card">
+        <div class="card-title">
+            <span>☁️ Synchro chiffrée iCloud Drive</span>
+            <span class="badge badge-pos">AES-256-GCM</span>
+        </div>
+        <p style="font-size:13px; color:var(--text-muted); margin-top:0;">
+            Vos données restent 100 % locales sur votre appareil. Pour synchroniser entre votre <strong>iPhone</strong> et votre <strong>Mac</strong> sans serveur,
+            exportez votre coffre chiffré (<code>PATjjmmaaaahhmmss.bin</code>) dans votre dossier <strong>iCloud Drive</strong>, puis ouvrez-le sur l'autre appareil.
+        </p>
+
+        <div style="background:var(--surface-2); border:1px solid var(--border); border-radius:10px; padding:12px; margin-bottom:14px;">
+            <div style="font-size:12.5px; font-weight:700; margin-bottom:6px;">⚡ Raccourci 1-clic iCloud Drive (<code>PatBac_yyyyMMddHHmmss.bin</code>)</div>
+            <div style="font-size:12px; color:var(--text-muted); margin-bottom:10px;">
+                Export &amp; import complet chiffré AES-256-GCM en un clic (comptes, titres, relevés, SCI Exit, Prévoyance, Projection, Héritage, Impôts GE, préférences PDF).
+            </div>
+            <div class="btn-row">
+                <button class="btn btn-primary btn-sm" disabled="@_quickSyncBusy" @onclick="QuickExportICloudAsync">
+                    ☁️↑ Export complet 1-clic
+                </button>
+                <button class="btn btn-secondary btn-sm" disabled="@_quickSyncBusy" @onclick="QuickImportICloudAsync">
+                    ☁️↓ Import complet 1-clic
+                </button>
+                <button class="btn btn-secondary btn-sm" disabled="@_quickSyncBusy" @onclick="PickICloudFolderAsync" title="Mémoriser le répertoire iCloud Drive sur macOS (Chrome/Edge/Arc)">
+                    📁 Dossier iCloud
+                </button>
+            </div>
+        </div>
+
+        @if (vault.Settings.LastSyncAt.HasValue)
+        {
+            <div style="font-size:12px; color:var(--text-muted); margin-bottom:12px;">
+                Dernière synchro : @vault.Settings.LastSyncAt.Value.ToLocalTime().ToString("dd.MM.yyyy HH:mm")
+                @(!string.IsNullOrWhiteSpace(vault.Settings.LastSyncFileName) ? $" ({vault.Settings.LastSyncFileName})" : "")
+            </div>
+        }
+
+        <div class="field" style="margin-bottom:10px;">
+            <label>Mot de passe du coffre (chiffrement / déchiffrement)</label>
+            <input class="input" type="password" @bind="_syncPassword" placeholder="Choisissez une phrase secrète forte" />
+        </div>
+
+        <label style="display:flex; align-items:center; gap:8px; font-size:13px; margin-bottom:14px; cursor:pointer;">
+            <input type="checkbox" @bind="_includeApiKeyInExport" />
+            Inclure la clé API IA dans le fichier chiffré
+        </label>
+
+        <div class="btn-row" style="margin-bottom:16px;">
+            <button class="btn btn-primary" disabled="@string.IsNullOrWhiteSpace(_syncPassword)" @onclick="() => ExportVault(true)">
+                ↑ Exporter vers iCloud Drive (Partager)
+            </button>
+            <button class="btn btn-secondary" disabled="@string.IsNullOrWhiteSpace(_syncPassword)" @onclick="() => ExportVault(false)">
+                ↓ Télécharger PAT….bin
+            </button>
+        </div>
+
+        <div style="padding-top:12px; border-top:1px solid var(--border);">
+            <div style="font-size:12.5px; font-weight:600; margin-bottom:8px;">Importer un coffre depuis iCloud Drive</div>
+            <label class="btn btn-secondary file-btn">
+                📂 Ouvrir un fichier PAT….bin
+                <InputFile OnChange="HandleImportFile" accept=".bin,.patrimoine,.json,application/octet-stream" />
+            </label>
+        </div>
+
+        @if (_pendingImport is not null)
+        {
+            <div class="alert alert-info" style="margin-top:12px;">
+                <strong>Coffre déchiffré prêt à importer :</strong><br />
+                @_pendingImport.Institutions.Count établissements · @_pendingImport.Accounts.Count comptes · @_pendingImport.Snapshots.Count relevés
+                (mis à jour le @_pendingImport.UpdatedAt.ToLocalTime().ToString("dd.MM.yyyy HH:mm")).
+                <div class="btn-row" style="margin-top:10px;">
+                    <button class="btn btn-primary btn-sm" @onclick="ConfirmImport">Remplacer mes données locales</button>
+                    <button class="btn btn-secondary btn-sm" @onclick="() => _pendingImport = null">Annuler</button>
+                </div>
+            </div>
+        }
+    </div>
+
+    @* --- IA Vision & Apparence --- *@
+    <div class="card">
+        <div class="card-title">🎨 Apparence &amp; IA d'extraction des relevés</div>
+
+        <div class="field" style="margin-bottom:14px;">
+            <label>Thème de l'application (changement instantané)</label>
+            <div class="segmented" style="width:fit-content;">
+                <button type="button" class="@(_settings.Theme == "light" ? "active" : "")" @onclick='() => SetThemeAsync("light")'>
+                    ☀️ Fond clair
+                </button>
+                <button type="button" class="@(_settings.Theme == "dark" ? "active" : "")" @onclick='() => SetThemeAsync("dark")'>
+                    🌙 Fond sombre
+                </button>
+                <button type="button" class="@(_settings.Theme == "auto" ? "active" : "")" @onclick='() => SetThemeAsync("auto")'>
+                    💻 Automatique
+                </button>
+            </div>
+        </div>
+
+        <div class="form-grid">
+            <div class="field">
+                <label>Devise de référence</label>
+                <select class="input" @bind="_settings.BaseCurrency">
+                    @foreach (var r in vault.ExchangeRates)
+                    {
+                        <option value="@r.Currency">@r.Currency</option>
+                    }
+                </select>
+            </div>
+
+            <div class="field">
+                <label>Moteur IA pour les relevés</label>
+                <select class="input" @bind="_settings.AiProvider" @bind:after="OnProviderChanged">
+                    <option value="Gemini">Google Gemini (PDF &amp; Photos natifs)</option>
+                    <option value="OpenAI">OpenAI (Vision Photos &amp; Texte)</option>
+                    <option value="None">Aucun (parseur local uniquement)</option>
+                </select>
+            </div>
+
+            <div class="field">
+                <label>Modèle IA</label>
+                <input class="input" @bind="_settings.AiModel" placeholder="gemini-3.5-flash-lite" />
+            </div>
+        </div>
+
+        <div class="field" style="margin-top:12px;">
+            <label>Clé API (@_settings.AiProvider) — stockée uniquement sur cet appareil</label>
+            <input class="input" type="password" @bind="_settings.AiApiKey" placeholder="Collez votre clé API ici" />
+        </div>
+
+        <div class="btn-row" style="margin-top:16px;">
+            <button class="btn btn-primary" @onclick="SaveSettings">Enregistrer les réglages</button>
+        </div>
+    </div>
+</div>
+
+@* --- Import / Export Excel (.xlsx) non chiffré --- *@
+<div class="card" style="margin-bottom: 18px;">
+    <div class="card-title">
+        <span>📊 Import / Export Excel (.xlsx) non chiffré</span>
+        <span class="badge badge-neutral">Excel · Apple Numbers</span>
+    </div>
+    <p style="font-size:13px; color:var(--text-muted); margin-top:0;">
+        Exportez ou importez l'intégralité de vos données en clair au format <strong>.xlsx</strong> (9 onglets :
+        <em>Relevés</em>, <em>Positions</em>, <em>Types de compte</em>, <em>Établissements</em>, <em>Taux de change</em>, <em>SCI Exit</em>, <em>Prévoyance Exit</em>, <em>Projection</em> et <em>Héritage</em>).
+        Lors de l'import, <strong>tout type de compte, établissement ou compte inexistant est créé automatiquement</strong>.
+    </p>
+
+    <div class="btn-row" style="margin-bottom:14px;">
+        <button class="btn btn-primary" @onclick="() => ExportExcel(false)">
+            ↓ Exporter tout en Excel (.xlsx)
+        </button>
+        <button class="btn btn-secondary" @onclick="() => ExportExcel(true)">
+            ↑ Partager Excel (iPhone / iCloud)
+        </button>
+        <label class="btn btn-secondary file-btn">
+            📂 Importer un fichier Excel (.xlsx)
+            <InputFile OnChange="HandleExcelImportFile" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />
+        </label>
+    </div>
+
+    @if (_pendingExcel is not null)
+    {
+        <div class="alert alert-info" style="margin-bottom:0;">
+            <strong>Aperçu de l'import Excel (@_pendingExcelFileName) :</strong>
+            <ul style="margin:6px 0 10px; padding-left:18px; line-height:1.6;">
+                @if (_pendingExcel.NewAccountTypesCount > 0)
+                {
+                    <li><strong>@_pendingExcel.NewAccountTypesCount</strong> nouveau(x) type(s) de compte à créer automatiquement</li>
+                }
+                <li><strong>@_pendingExcel.NewInstitutionsCount</strong> nouvel(aux) établissement(s) à créer automatiquement</li>
+                <li><strong>@_pendingExcel.NewAccountsCount</strong> nouveau(x) compte(s) à créer automatiquement</li>
+                <li><strong>@_pendingExcel.SnapshotsCount</strong> relevé(s) (soldes, entrées/sorties) · <strong>@_pendingExcel.PositionsCount</strong> position(s) titres</li>
+                @if (_pendingExcel.ExchangeRatesCount > 0)
+                {
+                    <li><strong>@_pendingExcel.ExchangeRatesCount</strong> taux de change</li>
+                }
+            </ul>
+
+            @foreach (var w in _pendingExcel.Warnings)
+            {
+                <div style="color:var(--orange); font-size:12.5px; margin-bottom:6px;">⚠️ @w</div>
+            }
+
+            <div class="btn-row">
+                <button class="btn btn-primary btn-sm" @onclick="() => ConfirmExcelImport(replaceAll: false)">
+                    ✓ Fusionner / Mettre à jour
+                </button>
+                <button class="btn btn-danger btn-sm" @onclick="() => ConfirmExcelImport(replaceAll: true)">
+                    Tout remplacer par l'Excel
+                </button>
+                <button class="btn btn-secondary btn-sm" @onclick="() => _pendingExcel = null">
+                    Annuler
+                </button>
+            </div>
+        </div>
+    }
+</div>
+
+@* --- Types de compte personnalisables --- *@
+<div class="card" style="margin-bottom: 18px;">
+    <div class="card-title">
+        <span>🏷️ Types de compte (segmentation)</span>
+        <span class="badge badge-neutral">@vault.AccountTypes.Count types</span>
+    </div>
+    <AccountTypesEditor />
+</div>
+
+@* --- Taux de change multi-devises --- *@
+<div class="card" style="margin-bottom: 18px;">
+    <div class="card-title">
+        <span>💱 Taux de change (1 unité en CHF)</span>
+        <div class="btn-row">
+            <button class="btn btn-secondary btn-sm" disabled="@_isRefreshingRates" @onclick="RefreshLiveRates">
+                @(_isRefreshingRates ? "Mise à jour…" : "↻ Actualiser taux BCE")
+            </button>
+            <button class="btn btn-primary btn-sm" @onclick="SaveRates">Sauvegarder les taux</button>
+        </div>
+    </div>
+
+    <div class="table-wrap">
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th>Devise</th>
+                    <th class="num">1 unité = X CHF</th>
+                    <th>Source</th>
+                    <th class="num">Mis à jour</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var rate in _rates)
+                {
+                    <tr>
+                        <td><strong>@rate.Currency</strong></td>
+                        <td class="num">
+                            @if (rate.Currency == "CHF")
+                            {
+                                <span>1.0000</span>
+                            }
+                            else
+                            {
+                                <input class="input num" type="number" step="0.0001"
+                                       @bind="rate.RateToChf"
+                                       @bind:after="() => rate.IsManual = true"
+                                       style="width:120px; display:inline-block;" />
+                            }
+                        </td>
+                        <td>
+                            <span class="badge @(rate.IsManual ? "badge-warn" : "badge-neutral")">
+                                @(rate.IsManual ? "Manuel" : "Auto / BCE")
+                            </span>
+                        </td>
+                        <td class="num" style="color:var(--text-muted); font-size:12.5px;">
+                            @rate.UpdatedAt.ToLocalTime().ToString("dd.MM.yyyy")
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+</div>
+
+@* --- Actualisation des titres possédant un ISIN --- *@
+<div class="card" style="margin-bottom: 18px;">
+    <div class="card-title">
+        <span>📈 Actualisation des titres (ISIN)</span>
+        <div class="btn-row">
+            <span class="badge badge-neutral">@_isinRows.Count titre@(_isinRows.Count > 1 ? "s" : "")</span>
+            <button class="btn btn-secondary btn-sm" disabled="@(_isRefreshingPrices || _isinRows.Count == 0)" @onclick="RefreshIsinPrices">
+                @(_isRefreshingPrices ? "Recherche des cours…" : "↻ Actualiser les cours (ISIN)")
+            </button>
+            <button class="btn btn-primary btn-sm" disabled="@(_isinRows.Count == 0)" @onclick="SaveIsinPrices">
+                Sauvegarder les cours
+            </button>
+        </div>
+    </div>
+
+    <p style="font-size:13px; color:var(--text-muted); margin-top:0;">
+        Met à jour le dernier cours de marché pour chaque position disposant d'un code <strong>ISIN</strong> (via Google Search / Gemini si une clé API Gemini est configurée, ou par saisie directe).
+        <strong>Si aucun nouveau prix n'est trouvé, le cours précédent est conservé inchangé.</strong>
+    </p>
+
+    <label style="display:flex; align-items:center; gap:8px; font-size:13px; margin-bottom:12px; cursor:pointer;">
+        <input type="checkbox" @bind="_createTodaySnapshotForPrices" />
+        Créer un point d'historique à la date du jour (conserve les relevés précédents intacts)
+    </label>
+
+    @if (_isinRows.Count == 0)
+    {
+        <div style="color:var(--text-muted); font-size:13px; padding:8px 0;">
+            Aucun titre avec code ISIN n'est actuellement présent dans vos comptes actifs.
+        </div>
+    }
+    else
+    {
+        <div class="table-wrap">
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        <th>ISIN</th>
+                        <th>Titre</th>
+                        <th>Devise</th>
+                        <th class="num">Cours précédent</th>
+                        <th class="num">Nouveau cours</th>
+                        <th>Statut</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var row in _isinRows)
+                    {
+                        var r = row;
+                        <tr>
+                            <td><code style="font-size:12px;">@r.Isin</code></td>
+                            <td>
+                                <div style="font-weight:600;">@r.Name</div>
+                                @if (!string.IsNullOrWhiteSpace(r.Symbol))
+                                {
+                                    <div style="font-size:11.5px; color:var(--text-muted);">@r.Symbol · au @r.LastDate.ToString("dd.MM.yyyy")</div>
+                                }
+                            </td>
+                            <td><span class="badge badge-neutral">@r.Currency</span></td>
+                            <td class="num" style="color:var(--text-muted);">
+                                @DisplayLabels.FormatMoney(r.PreviousPrice, r.Currency)
+                            </td>
+                            <td class="num">
+                                <input class="input num" type="number" step="0.0001"
+                                       @bind="r.NewPrice"
+                                       @bind:after="() => OnManualPriceEdited(r)"
+                                       style="width:120px; display:inline-block;" />
+                            </td>
+                            <td>
+                                <span class="badge @(r.Updated ? "badge-pos" : "badge-neutral")">
+                                    @r.Status
+                                </span>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+</div>
+
+@* --- Installation PWA iPhone & macOS + Données Démo --- *@
+<div class="grid-2">
+    <div class="card">
+        <div class="card-title">📱 Installer sur iPhone &amp; macOS</div>
+        <ul style="margin:0; padding-left:18px; font-size:13.5px; color:var(--text-muted); line-height:1.7;">
+            <li><strong>Sur iPhone (Safari) :</strong> appuyez sur le bouton <em>Partager</em> (↑) puis <strong>Sur l'écran d'accueil</strong>.</li>
+            <li><strong>Sur macOS (Safari 17+) :</strong> menu <em>Fichier → Ajouter au Dock</em> pour l'utiliser comme une application native macOS.</li>
+            <li>Fonctionne hors-ligne grâce au Service Worker et au stockage local IndexedDB.</li>
+        </ul>
+    </div>
+
+    <div class="card">
+        <div class="card-title">🧪 Données de démonstration &amp; Réinitialisation</div>
+        <p style="font-size:13px; color:var(--text-muted); margin-top:0;">
+            Testez les graphiques avec un portefeuille suisse multi-devises complet (UBS, Swissquote, IBKR, PostFinance) ou repartez d'un coffre vierge.
+        </p>
+        <div class="btn-row">
+            <button class="btn btn-secondary" @onclick="LoadDemo">Charger les données démo</button>
+            <button class="btn btn-danger" @onclick="ClearAll">Vider toutes mes données</button>
+        </div>
+    </div>
+</div>
+
+@code {
+    private AppSettings _settings = new();
+    private List<ExchangeRate> _rates = new();
+    private string _syncPassword = string.Empty;
+    private bool _includeApiKeyInExport = true;
+    private PatrimoineVault? _pendingImport;
+    private bool _isRefreshingRates;
+    private string _bannerMessage = string.Empty;
+    private bool _bannerIsError;
+
+    private string _newPin = string.Empty;
+    private string _confirmPin = string.Empty;
+    private int _autoLockMinutes = 1;
+    private bool _isConfiguringLock;
+
+    private ExcelImportPreview? _pendingExcel;
+    private string _pendingExcelFileName = string.Empty;
+
+    private List<IsinPriceRow> _isinRows = new();
+    private bool _isRefreshingPrices;
+    private bool _createTodaySnapshotForPrices = true;
+
+    protected override void OnInitialized()
+    {
+        SyncLocalCopies();
+    }
+
+    private void SyncLocalCopies()
+    {
+        var s = VaultState.Vault.Settings;
+        _settings = new AppSettings
+        {
+            BaseCurrency = s.BaseCurrency,
+            AiProvider = s.AiProvider,
+            AiApiKey = s.AiApiKey,
+            AiModel = s.AiModel,
+            Theme = s.Theme,
+            LastSyncAt = s.LastSyncAt,
+            LastSyncFileName = s.LastSyncFileName
+        };
+        _rates = VaultState.Vault.ExchangeRates
+            .Select(r => new ExchangeRate
+            {
+                Currency = r.Currency,
+                RateToChf = r.RateToChf,
+                UpdatedAt = r.UpdatedAt,
+                IsManual = r.IsManual
+            }).ToList();
+        _isinRows = PriceService.GetTrackedIsins(VaultState.Vault);
+    }
+
+    private void OnProviderChanged()
+    {
+        if (_settings.AiProvider == "Gemini" && !_settings.AiModel.StartsWith("gemini", StringComparison.OrdinalIgnoreCase))
+            _settings.AiModel = "gemini-3.5-flash-lite";
+        else if (_settings.AiProvider == "OpenAI" && _settings.AiModel.StartsWith("gemini", StringComparison.OrdinalIgnoreCase))
+            _settings.AiModel = "gpt-4o-mini";
+    }
+
+    private async Task SetThemeAsync(string theme)
+    {
+        _settings.Theme = theme;
+        await VaultState.SaveSettingsAsync(_settings);
+    }
+
+    private async Task SaveSettings()
+    {
+        await VaultState.SaveSettingsAsync(_settings);
+        ShowBanner("Réglages enregistrés localement.", false);
+    }
+
+    private async Task RefreshLiveRates()
+    {
+        _isRefreshingRates = true;
+        var (ok, msg, updated) = await Currency.FetchLiveRatesAsync(_rates);
+        if (ok && updated is not null)
+        {
+            _rates = updated;
+            await VaultState.UpdateExchangeRatesAsync(_rates);
+        }
+        ShowBanner(msg, !ok);
+        _isRefreshingRates = false;
+    }
+
+    private async Task SaveRates()
+    {
+        await VaultState.UpdateExchangeRatesAsync(_rates);
+        ShowBanner("Taux de change sauvegardés.", false);
+    }
+
+    private void OnManualPriceEdited(IsinPriceRow row)
+    {
+        if (row.NewPrice <= 0m)
+        {
+            row.NewPrice = row.PreviousPrice;
+            row.Updated = false;
+            row.Status = "Cours précédent conservé";
+            return;
+        }
+        row.Updated = row.NewPrice != row.PreviousPrice;
+        row.Status = row.Updated ? "Modifié manuellement" : "Cours actuel";
+    }
+
+    private async Task RefreshIsinPrices()
+    {
+        _isRefreshingPrices = true;
+        StateHasChanged();
+        try
+        {
+            var (updatedCount, msg) = await PriceService.RefreshPricesAsync(_isinRows, VaultState.Vault.Settings);
+            if (updatedCount > 0)
+            {
+                var accountsAffected = PriceService.ApplyPricesToVault(VaultState.Vault, _isinRows, _createTodaySnapshotForPrices);
+                if (accountsAffected > 0)
+                {
+                    await VaultState.PersistAsync();
+                    foreach (var r in _isinRows.Where(x => x.Updated))
+                    {
+                        r.PreviousPrice = r.NewPrice;
+                        r.LastDate = _createTodaySnapshotForPrices ? DateOnly.FromDateTime(DateTime.Today) : r.LastDate;
+                        r.Status = "Enregistré ✓";
+                    }
+                }
+            }
+            ShowBanner(msg, false);
+        }
+        catch (Exception ex)
+        {
+            ShowBanner($"Erreur lors de l'actualisation des cours : {ex.Message}. Cours précédents conservés.", true);
+        }
+        finally
+        {
+            _isRefreshingPrices = false;
+        }
+    }
+
+    private async Task SaveIsinPrices()
+    {
+        var accountsAffected = PriceService.ApplyPricesToVault(VaultState.Vault, _isinRows, _createTodaySnapshotForPrices);
+        if (accountsAffected == 0)
+        {
+            ShowBanner("Aucun cours modifié : les prix précédents sont conservés.", false);
+            return;
+        }
+        await VaultState.PersistAsync();
+        _isinRows = PriceService.GetTrackedIsins(VaultState.Vault);
+        ShowBanner($"Cours ISIN enregistrés ({accountsAffected} compte(s) mis à jour).", false);
+    }
+
+    private bool _quickSyncBusy;
+
+    private async Task QuickExportICloudAsync()
+    {
+        _quickSyncBusy = true;
+        StateHasChanged();
+        try
+        {
+            var (ok, msg) = await VaultState.QuickExportToICloudAsync();
+            ShowBanner(msg, !ok);
+        }
+        finally
+        {
+            _quickSyncBusy = false;
+        }
+    }
+
+    private async Task QuickImportICloudAsync()
+    {
+        _quickSyncBusy = true;
+        StateHasChanged();
+        try
+        {
+            var (ok, msg) = await VaultState.QuickImportFromICloudAsync();
+            ShowBanner(msg, !ok);
+        }
+        finally
+        {
+            _quickSyncBusy = false;
+        }
+    }
+
+    private async Task PickICloudFolderAsync()
+    {
+        _quickSyncBusy = true;
+        StateHasChanged();
+        try
+        {
+            var (ok, msg) = await VaultState.PickQuickBackupFolderAsync();
+            ShowBanner(msg, !ok);
+        }
+        finally
+        {
+            _quickSyncBusy = false;
+        }
+    }
+
+    private async Task ExportVault(bool preferShare)
+    {
+        try
+        {
+            var res = await VaultState.ExportEncryptedVaultAsync(_syncPassword, _includeApiKeyInExport, preferShare);
+            if (res == "cancelled") return;
+            ShowBanner("Coffre chiffré AES-256-GCM exporté avec succès. Enregistrez-le dans votre dossier iCloud Drive.", false);
+        }
+        catch (Exception ex)
+        {
+            ShowBanner($"Erreur d'export : {ex.Message}", true);
+        }
+    }
+
+    private async Task HandleImportFile(InputFileChangeEventArgs e)
+    {
+        var file = e.File;
+        if (file is null) return;
+        if (string.IsNullOrWhiteSpace(_syncPassword))
+        {
+            ShowBanner("Veuillez d'abord saisir le mot de passe du coffre ci-dessus avant de sélectionner le fichier.", true);
+            return;
+        }
+
+        try
+        {
+            using var reader = new StreamReader(file.OpenReadStream(maxAllowedSize: 20 * 1024 * 1024));
+            var content = await reader.ReadToEndAsync();
+            _pendingImport = await VaultState.DecryptVaultPreviewAsync(content, _syncPassword);
+            ShowBanner("Fichier déchiffré avec succès. Vérifiez le résumé puis confirmez l'import.", false);
+        }
+        catch (Exception ex)
+        {
+            _pendingImport = null;
+            ShowBanner($"Impossible de déchiffrer le coffre : {ex.Message}", true);
+        }
+    }
+
+    private async Task ConfirmImport()
+    {
+        if (_pendingImport is null) return;
+        await VaultState.ImportVaultAsync(_pendingImport);
+        _pendingImport = null;
+        SyncLocalCopies();
+        ShowBanner("Coffre importé et synchronisé avec succès !", false);
+    }
+
+    private async Task LoadDemo()
+    {
+        await VaultState.LoadDemoDataAsync();
+        SyncLocalCopies();
+        ShowBanner("Données de démonstration chargées (UBS, Swissquote, Interactive Brokers, PostFinance).", false);
+    }
+
+    private async Task ClearAll()
+    {
+        await VaultState.ClearAllDataAsync();
+        SyncLocalCopies();
+        ShowBanner("Coffre vidé. Vous pouvez maintenant ajouter vos propres comptes ou scanner vos relevés.", false);
+    }
+
+    private async Task ExportExcel(bool preferShare)
+    {
+        try
+        {
+            var bytes = ExcelService.ExportToXlsx(VaultState.Vault);
+            var b64 = Convert.ToBase64String(bytes);
+            var fileName = $"Patrimoine_Export_{DateTime.Now:yyyy-MM-dd}.xlsx";
+            var res = await JS.InvokeAsync<string>(
+                "patrimoineInterop.saveBinaryFileToDevice",
+                fileName,
+                b64,
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                preferShare);
+
+            if (res != "cancelled")
+                ShowBanner($"Export Excel généré ({fileName}).", false);
+        }
+        catch (Exception ex)
+        {
+            ShowBanner($"Erreur lors de l'export Excel : {ex.Message}", true);
+        }
+    }
+
+    private async Task HandleExcelImportFile(InputFileChangeEventArgs e)
+    {
+        var file = e.File;
+        if (file is null) return;
+
+        try
+        {
+            using var ms = new MemoryStream();
+            await file.OpenReadStream(maxAllowedSize: 20 * 1024 * 1024).CopyToAsync(ms);
+            _pendingExcelFileName = file.Name;
+            _pendingExcel = ExcelService.ParseXlsxPreview(ms.ToArray(), VaultState.Vault);
+            ShowBanner("Fichier Excel analysé. Vérifiez l'aperçu ci-dessous puis confirmez l'import.", false);
+        }
+        catch (Exception ex)
+        {
+            _pendingExcel = null;
+            ShowBanner($"Impossible de lire le fichier Excel : {ex.Message}", true);
+        }
+    }
+
+    private async Task ConfirmExcelImport(bool replaceAll)
+    {
+        if (_pendingExcel is null) return;
+        try
+        {
+            var updated = ExcelService.ApplyExcelImport(VaultState.Vault, _pendingExcel.ParsedData, replaceAll);
+            await VaultState.ImportVaultAsync(updated, keepCurrentApiKey: true);
+            _pendingExcel = null;
+            SyncLocalCopies();
+            ShowBanner(
+                replaceAll
+                    ? "Toutes les données ont été remplacées depuis le fichier Excel."
+                    : "Données Excel importées et fusionnées avec succès (établissements et comptes manquants créés automatiquement).",
+                false);
+        }
+        catch (Exception ex)
+        {
+            ShowBanner($"Erreur lors de l'import Excel : {ex.Message}", true);
+        }
+    }
+
+    private async Task EnableLock(bool withBiometric)
+    {
+        if (string.IsNullOrWhiteSpace(_newPin) || _newPin.Length < 4 || !_newPin.All(char.IsDigit))
+        {
+            ShowBanner("Le code PIN de secours doit contenir entre 4 et 8 chiffres.", true);
+            return;
+        }
+        if (_newPin != _confirmPin)
+        {
+            ShowBanner("Les deux codes PIN ne correspondent pas.", true);
+            return;
+        }
+
+        _isConfiguringLock = true;
+        var (ok, msg) = await AppLock.EnablePinAndBiometricAsync(_newPin, withBiometric, _autoLockMinutes);
+        _isConfiguringLock = false;
+        if (ok)
+        {
+            _newPin = string.Empty;
+            _confirmPin = string.Empty;
+        }
+        ShowBanner(msg, !ok);
+    }
+
+    private async Task OnAutoLockChanged(ChangeEventArgs e)
+    {
+        if (int.TryParse(e.Value?.ToString(), out var mins))
+        {
+            await AppLock.UpdateAutoLockMinutesAsync(mins);
+            ShowBanner("Délai de verrouillage automatique mis à jour.", false);
+        }
+    }
+
+    private async Task DisableLock()
+    {
+        await AppLock.DisableLockAsync();
+        ShowBanner("Verrouillage de l'application désactivé sur cet appareil.", false);
+    }
+
+    private void ShowBanner(string message, bool isError)
+    {
+        _bannerMessage = message;
+        _bannerIsError = isError;
+    }
+}

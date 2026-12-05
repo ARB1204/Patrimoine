@@ -1,0 +1,819 @@
+@page "/projection"
+@using System.Globalization
+@inject VaultStateService VaultState
+@inject PortfolioAnalyticsService Analytics
+@inject CurrencyService Currency
+
+<PageTitle>Projection Patrimoniale — Patrimoine</PageTitle>
+
+@{
+    var vault = VaultState.Vault;
+    var baseCurr = vault.Settings.BaseCurrency;
+    var p = _proj;
+
+    var activeNonDebtAccounts = vault.Accounts.Where(a => a.IsActive && !vault.IsDebtAccount(a)).ToList();
+
+    // Auto-detect 2nd pillar account (e.g. Publica / LPP) once if not explicitly chosen yet
+    var effectiveLppAccountId = ResolveLppAccountId(vault, activeNonDebtAccounts, p);
+
+    // Starting snapshot from real consolidated accounts (without double-counting 2nd pillar!)
+    decimal startFinancial = 0m;
+    decimal startLpp = 0m;
+    decimal startRealEstate = 0m;
+    decimal startDebt = 0m;
+    decimal weightedDebtRateSum = 0m;
+    string lppAccountLabel = string.Empty;
+
+    foreach (var acc in vault.Accounts.Where(a => a.IsActive))
+    {
+        var snap = Analytics.GetLatestSnapshot(vault, acc.Id);
+        if (snap is null) continue;
+        var def = vault.GetAccountType(acc);
+        if (def.IsDebt)
+        {
+            var absD = Math.Abs(Analytics.GetSnapshotValue(snap, acc, baseCurr, vault.ExchangeRates, signed: false, isDebtOverride: true));
+            startDebt += absD;
+            if (acc.InterestRate is > 0m) weightedDebtRateSum += absD * acc.InterestRate.Value;
+        }
+        else
+        {
+            var val = Analytics.GetSnapshotValue(snap, acc, baseCurr, vault.ExchangeRates, signed: true, isDebtOverride: false);
+            if (!string.IsNullOrWhiteSpace(effectiveLppAccountId) && acc.Id == effectiveLppAccountId)
+            {
+                startLpp += val;
+                var instName = vault.Institutions.FirstOrDefault(i => i.Id == acc.InstitutionId)?.Name;
+                lppAccountLabel = string.IsNullOrWhiteSpace(instName) ? acc.Name : $"{instName} — {acc.Name}";
+            }
+            else if (def.EffectiveAssetClass == AssetClass.RealEstate)
+            {
+                startRealEstate += val;
+            }
+            else
+            {
+                startFinancial += val;
+            }
+        }
+    }
+
+    var avgMortgageRatePct = startDebt > 0m && weightedDebtRateSum > 0m ? weightedDebtRateSum / startDebt : 1.75m;
+    var prevSim = vault.PrevoyanceExit ?? new PrevoyanceExitSimulation();
+
+    var sciExitNetBase = ComputeSciExitNetProceedsBase(vault, p.SciExitShareholder, baseCurr);
+    var workingYears = Math.Max(0, p.RetirementAge - p.CurrentAge);
+    var projectedLppAtRetireBase = ComputeProjectedLppAtRetirement(startLpp, p);
+    var useProjectedLpp = startLpp > 0m || p.AnnualLppContribution > 0m;
+    var effectiveLppChf = useProjectedLpp
+        ? Currency.Convert(projectedLppAtRetireBase, baseCurr, "CHF", vault.ExchangeRates)
+        : prevSim.LppTotalCapital;
+
+    var (lppTargetTotalChf, lppNetCapitalChf, lppMonthlyGapChf) = ComputePrevoyanceExitSummary(vault, effectiveLppChf);
+    var lppTargetTotalBase = Currency.Convert(lppTargetTotalChf, "CHF", baseCurr, vault.ExchangeRates);
+    var lppNetCapitalBase = Currency.Convert(lppNetCapitalChf, "CHF", baseCurr, vault.ExchangeRates);
+    var lppAnnualGapBase = Currency.Convert(lppMonthlyGapChf * 12m, "CHF", baseCurr, vault.ExchangeRates);
+
+    var points = BuildProjection(
+        p,
+        prevSim,
+        startFinancial,
+        startLpp,
+        startRealEstate,
+        startDebt,
+        avgMortgageRatePct,
+        sciExitNetBase,
+        lppTargetTotalBase,
+        lppNetCapitalBase,
+        lppAnnualGapBase);
+    var startPoint = points.FirstOrDefault();
+    var retirePoint = points.FirstOrDefault(x => x.Age == p.RetirementAge) ?? points.LastOrDefault();
+    var endPoint = points.LastOrDefault();
+    var depletedPoint = points.FirstOrDefault(x => x.FinancialAssets <= 0m && x.Age > p.CurrentAge);
+    var totalCumulativeTax = endPoint?.CumulativeTaxes ?? 0m;
+
+    var selectedPoint = (_selectedIdx >= 0 && _selectedIdx < points.Count)
+        ? points[_selectedIdx]
+        : (retirePoint ?? endPoint);
+}
+
+<div class="page-header">
+    <div>
+        <h1 class="page-title">Projection patrimoniale</h1>
+        <p class="page-subtitle">Trajectoire consolidée sur @(Math.Max(1, p.EndAge - p.CurrentAge)) ans reliant vos comptes actuels, Hypothèques, SCI Exit et Prévoyance Exit</p>
+    </div>
+    <div class="btn-row">
+        <button class="btn btn-primary" @onclick="SaveProjection">💾 Enregistrer</button>
+    </div>
+</div>
+
+@if (!string.IsNullOrWhiteSpace(_statusMsg))
+{
+    <div class="alert alert-success">@_statusMsg</div>
+}
+
+<div class="grid-kpi">
+    <div class="kpi-card hero">
+        <div class="kpi-label">Fortune nette actuelle (base)</div>
+        <div class="kpi-value">@DisplayLabels.FormatMoney(startPoint?.NetWorth ?? 0m, baseCurr)</div>
+        <div class="kpi-sub">
+            Financier : @DisplayLabels.FormatCompactMoney(startFinancial, baseCurr)
+            @if (startLpp > 0m)
+            {
+                <span> · 2e pilier : @DisplayLabels.FormatCompactMoney(startLpp, baseCurr)</span>
+            }
+            · Immo : @DisplayLabels.FormatCompactMoney(startRealEstate, baseCurr) · Dettes : -@DisplayLabels.FormatCompactMoney(startDebt, baseCurr)
+        </div>
+    </div>
+
+    <div class="kpi-card">
+        <div class="kpi-label">À la retraite (@p.RetirementAge ans · @(retirePoint?.Year))</div>
+        <div class="kpi-value pos">@DisplayLabels.FormatMoney(DisplayVal(retirePoint, p.ShowInRealTerms), baseCurr)</div>
+        <div class="kpi-sub">@(p.ShowInRealTerms ? $"En {baseCurr} constants (pouvoir d'achat)" : $"En {baseCurr} nominaux")</div>
+    </div>
+
+    <div class="kpi-card">
+        <div class="kpi-label">À fin d'horizon (@p.EndAge ans · @(endPoint?.Year))</div>
+        <div class="kpi-value">@DisplayLabels.FormatMoney(DisplayVal(endPoint, p.ShowInRealTerms), baseCurr)</div>
+        <div class="kpi-sub">
+            Actifs liquides : @DisplayLabels.FormatCompactMoney(DisplayFin(endPoint, p.ShowInRealTerms), baseCurr)
+        </div>
+    </div>
+
+    <div class="kpi-card">
+        <div class="kpi-label">Pérennité &amp; Coût fiscal cumulé</div>
+        @if (depletedPoint is null)
+        {
+            <div class="kpi-value pos">Pérenne ✓</div>
+            <div class="kpi-sub">Impôts cumulés : -@DisplayLabels.FormatCompactMoney(totalCumulativeTax, baseCurr)</div>
+        }
+        else
+        {
+            <div class="kpi-value neg">Alerte @depletedPoint.Age ans</div>
+            <div class="kpi-sub">Impôts cumulés : -@DisplayLabels.FormatCompactMoney(totalCumulativeTax, baseCurr)</div>
+        }
+    </div>
+</div>
+
+@* --- Graphique SVG de projection multi-courbes --- *@
+<div class="card" style="margin-bottom:18px;">
+    <div class="card-title">
+        <span>Évolution projetée (@p.CurrentAge → @p.EndAge ans)</span>
+        <div style="display:flex; gap:12px; align-items:center; flex-wrap:wrap;">
+            <label style="display:flex; align-items:center; gap:6px; font-size:12.5px; font-weight:500; cursor:pointer;">
+                <input type="checkbox" @bind="p.ShowInRealTerms" />
+                En @baseCurr constants (hors inflation)
+            </label>
+            <span style="font-size:12px; font-weight:500;"><span class="dot" style="background:#007AFF;"></span> Fortune nette</span>
+            <span style="font-size:12px; font-weight:500;"><span class="dot" style="background:#34C759;"></span> Actifs financiers</span>
+        </div>
+    </div>
+
+    @if (selectedPoint is not null)
+    {
+        <div style="display:flex; justify-content:space-between; align-items:baseline; flex-wrap:wrap; gap:8px; margin-bottom:10px; font-size:13px;">
+            <div>
+                <strong style="font-size:16px;">@selectedPoint.Year (@selectedPoint.Age ans)</strong>
+                @if (!string.IsNullOrWhiteSpace(selectedPoint.EventLabel))
+                {
+                    <span class="badge badge-accent" style="margin-left:6px;">@selectedPoint.EventLabel</span>
+                }
+            </div>
+            <div style="display:flex; gap:14px; flex-wrap:wrap; font-variant-numeric:tabular-nums;">
+                <span>Fortune nette : <strong>@DisplayLabels.FormatMoney(DisplayVal(selectedPoint, p.ShowInRealTerms), baseCurr)</strong></span>
+                <span>Financier : <strong class="pos">@DisplayLabels.FormatCompactMoney(DisplayFin(selectedPoint, p.ShowInRealTerms), baseCurr)</strong></span>
+                @if (selectedPoint.LppBalance > 0m)
+                {
+                    <span>2e pilier : <strong>@DisplayLabels.FormatCompactMoney(DisplayLpp(selectedPoint, p.ShowInRealTerms), baseCurr)</strong></span>
+                }
+                <span>Immo : <strong>@DisplayLabels.FormatCompactMoney(DisplayImmo(selectedPoint, p.ShowInRealTerms), baseCurr)</strong></span>
+                <span>Dettes : <strong class="neg">-@DisplayLabels.FormatCompactMoney(DisplayDebt(selectedPoint, p.ShowInRealTerms), baseCurr)</strong></span>
+            </div>
+        </div>
+    }
+
+    @if (points.Count >= 2)
+    {
+        const double svgW = 760;
+        const double svgH = 250;
+        const double padL = 78;
+        const double padR = 20;
+        const double padT = 22;
+        const double padB = 32;
+        var chartW = svgW - padL - padR;
+        var chartH = svgH - padT - padB;
+
+        var maxVal = Math.Max(1000m, points.Max(x => Math.Max(DisplayVal(x, p.ShowInRealTerms), DisplayFin(x, p.ShowInRealTerms))) * 1.08m);
+        var minVal = Math.Min(0m, points.Min(x => Math.Min(DisplayVal(x, p.ShowInRealTerms), DisplayFin(x, p.ShowInRealTerms))));
+        var range = Math.Max(1m, maxVal - minVal);
+
+        double X(int idx) => padL + chartW * idx / (points.Count - 1);
+        double Y(decimal v) => padT + chartH * (1.0 - (double)((v - minVal) / range));
+
+        var netLine = string.Join(" ", points.Select((pt, i) => $"{(i == 0 ? "M" : "L")}{F(X(i))} {F(Y(DisplayVal(pt, p.ShowInRealTerms)))}"));
+        var finLine = string.Join(" ", points.Select((pt, i) => $"{(i == 0 ? "M" : "L")}{F(X(i))} {F(Y(DisplayFin(pt, p.ShowInRealTerms)))}"));
+        var baseY = Y(Math.Max(0m, minVal));
+        var netArea = $"{netLine} L{F(X(points.Count - 1))} {F(baseY)} L{F(X(0))} {F(baseY)} Z";
+
+        <svg viewBox="0 0 @svgW @svgH" style="width:100%; height:auto; display:block; overflow:visible;" role="img" aria-label="Courbe de projection patrimoniale">
+            <defs>
+                <linearGradient id="projAreaGrad" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stop-color="#007AFF" stop-opacity="0.25" />
+                    <stop offset="100%" stop-color="#007AFF" stop-opacity="0.01" />
+                </linearGradient>
+            </defs>
+
+            @for (int g = 0; g <= 3; g++)
+            {
+                var gy = padT + (chartH * g / 3.0);
+                var gVal = maxVal - (range * (decimal)g / 3m);
+                <line x1="@padL" y1="@F(gy)" x2="@(svgW - padR)" y2="@F(gy)" stroke="var(--border)" stroke-width="1" stroke-dasharray="3 3" />
+                @((MarkupString)$"<text x=\"{padL - 8}\" y=\"{F(gy + 4)}\" text-anchor=\"end\" font-size=\"11\" fill=\"var(--text-muted)\">{DisplayLabels.FormatCompactMoney(gVal, baseCurr)}</text>")
+            }
+
+            @* Vertical milestone lines (SCI Exit & Retirement) *@
+            @for (int i = 0; i < points.Count; i++)
+            {
+                if (!string.IsNullOrWhiteSpace(points[i].EventLabel))
+                {
+                    var mx = X(i);
+                    <line x1="@F(mx)" y1="@padT" x2="@F(mx)" y2="@F(padT + chartH)" stroke="var(--orange)" stroke-width="1.3" stroke-dasharray="4 3" />
+                    @((MarkupString)$"<text x=\"{F(mx)}\" y=\"{padT - 6}\" text-anchor=\"middle\" font-size=\"10\" font-weight=\"700\" fill=\"var(--orange)\">{points[i].EventLabel}</text>")
+                }
+            }
+
+            <path d="@netArea" fill="url(#projAreaGrad)" />
+            <path d="@netLine" fill="none" stroke="var(--accent)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />
+            <path d="@finLine" fill="none" stroke="var(--green)" stroke-width="2.0" stroke-dasharray="5 4" stroke-linecap="round" stroke-linejoin="round" />
+
+            @for (int i = 0; i < points.Count; i++)
+            {
+                var idx = i;
+                var cx = X(i);
+                var cy = Y(DisplayVal(points[i], p.ShowInRealTerms));
+                var isSel = selectedPoint?.Year == points[i].Year;
+                <g style="cursor:pointer;" @onclick="() => _selectedIdx = idx" @onmouseover="() => _selectedIdx = idx">
+                    <circle cx="@F(cx)" cy="@F(cy)" r="10" fill="transparent" />
+                    @if (isSel || !string.IsNullOrWhiteSpace(points[i].EventLabel))
+                    {
+                        <circle cx="@F(cx)" cy="@F(cy)" r="@(isSel ? "5" : "3.5")"
+                                fill="@(isSel ? "var(--accent)" : "var(--surface)")"
+                                stroke="var(--accent)" stroke-width="2" />
+                    }
+                </g>
+
+                @if (i == 0 || i == points.Count - 1 || i % Math.Max(1, points.Count / 6) == 0)
+                {
+                    @((MarkupString)$"<text x=\"{F(cx)}\" y=\"{svgH - 8}\" text-anchor=\"middle\" font-size=\"10.5\" fill=\"var(--text-muted)\">{points[i].Age}a ({points[i].Year})</text>")
+                }
+            }
+        </svg>
+    }
+</div>
+
+@* --- Hypothèses & Connexion aux simulateurs --- *@
+<div class="grid-2">
+    <div class="card">
+        <div class="card-title">⚙️ Hypothèses de projection</div>
+        <div class="form-grid">
+            <div class="field">
+                <label>Âge actuel</label>
+                <input class="input" type="number" min="18" max="90" @bind="p.CurrentAge" />
+            </div>
+            <div class="field">
+                <label>Âge de retraite</label>
+                <input class="input" type="number" min="45" max="80" @bind="p.RetirementAge" />
+            </div>
+            <div class="field">
+                <label>Âge fin d'horizon</label>
+                <input class="input" type="number" min="60" max="105" @bind="p.EndAge" />
+            </div>
+            <div class="field">
+                <label>Rendement actifs financiers (%/an)</label>
+                <input class="input" type="number" step="0.25" @bind="p.FinancialReturnPercent" />
+            </div>
+            <div class="field">
+                <label>Revalorisation immobilier (%/an)</label>
+                <input class="input" type="number" step="0.25" @bind="p.RealEstateReturnPercent" />
+            </div>
+            <div class="field">
+                <label>Amortissement hypothèques (@baseCurr/an)</label>
+                <input class="input" type="number" step="1000" @bind="p.AnnualMortgageAmortization" />
+            </div>
+            <div class="field">
+                <label>Inflation annuelle estimée (%)</label>
+                <input class="input" type="number" step="0.1" @bind="p.InflationPercent" />
+            </div>
+        </div>
+
+        <div style="margin-top:14px; padding-top:12px; border-top:1px solid var(--border);">
+            <div style="font-size:12.5px; font-weight:700; margin-bottom:8px;">💰 Épargne &amp; 2e pilier avant retraite (@p.CurrentAge → @p.RetirementAge ans · @workingYears ans)</div>
+            <div class="form-grid">
+                <div class="field">
+                    <label>Épargne annuelle privée (@baseCurr/an)</label>
+                    <input class="input" type="number" step="1000" min="0" @bind="p.AnnualSavingsBeforeRetirement" />
+                </div>
+                <div class="field">
+                    <label>Contribution annuelle 2e pilier (@baseCurr/an)</label>
+                    <input class="input" type="number" step="1000" min="0" @bind="p.AnnualLppContribution" />
+                </div>
+                <div class="field">
+                    <label>Rendement annuel 2e pilier (%/an)</label>
+                    <input class="input" type="number" step="0.25" min="0" max="10" @bind="p.LppReturnPercent" />
+                </div>
+            </div>
+            <label style="display:flex; align-items:center; gap:6px; cursor:pointer; font-size:12.5px; margin-top:8px;">
+                <input type="checkbox" @bind="p.IndexSavingsToInflation" />
+                Indexer l'épargne annuelle et la contribution 2e pilier à l'inflation
+            </label>
+            @if (workingYears > 0)
+            {
+                <div style="font-size:12px; color:var(--text-muted); margin-top:6px;">
+                    Capital 2e pilier projeté à @p.RetirementAge ans : <strong style="color:var(--text);">@DisplayLabels.FormatMoney(lppTargetTotalBase, baseCurr)</strong>
+                    (départ @DisplayLabels.FormatCompactMoney(startLpp, baseCurr) + @workingYears ans de cotisations @DisplayLabels.FormatCompactMoney(p.AnnualLppContribution, baseCurr)/an à @p.LppReturnPercent.ToString("0.##")%).
+                </div>
+            }
+        </div>
+
+        <div style="margin-top:14px; padding-top:12px; border-top:1px solid var(--border);">
+            <div style="font-size:12.5px; font-weight:700; margin-bottom:8px;">🧾 Coût fiscal &amp; Intérêts hypothécaires</div>
+            <div style="display:flex; flex-wrap:wrap; gap:14px; margin-bottom:10px; font-size:13px;">
+                <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+                    <input type="checkbox" @bind="p.IncludeAnnualTaxes" />
+                    Modéliser ISF Genève (LIPP 59) + impôt revenus financiers
+                </label>
+                <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+                    <input type="checkbox" @bind="p.IncludeMortgageInterest" />
+                    Déduire les intérêts hypothécaires (~@avgMortgageRatePct.ToString("0.00", CultureInfo.InvariantCulture)%/an)
+                </label>
+            </div>
+            @if (p.IncludeAnnualTaxes)
+            {
+                <div class="field" style="max-width:280px;">
+                    <label>Impôt annuel sur revenus financiers (% encours)</label>
+                    <input class="input" type="number" step="0.1" @bind="p.FinancialTaxDragPercent" />
+                </div>
+            }
+        </div>
+    </div>
+
+    <div class="card">
+        <div class="card-title">🔗 Événements reliés (SCI Exit &amp; Prévoyance Exit)</div>
+
+        <div style="background:var(--surface-2); padding:12px 14px; border-radius:12px; margin-bottom:12px; border:1px solid var(--border);">
+            <label style="display:flex; align-items:center; gap:8px; font-weight:600; font-size:13.5px; cursor:pointer; margin-bottom:10px;">
+                <input type="checkbox" @bind="p.IncludeSciExit" />
+                🏛️ Intégrer la sortie SCI Exit (+@DisplayLabels.FormatMoney(sciExitNetBase, baseCurr))
+            </label>
+            @if (p.IncludeSciExit)
+            {
+                <div class="form-grid">
+                    <div class="field">
+                        <label>Année de vente SCI</label>
+                        <input class="input" type="number" min="@DateTime.Today.Year" max="@(DateTime.Today.Year + 40)" @bind="p.SciExitYear" />
+                    </div>
+                    <div class="field">
+                        <label>Part intégrée</label>
+                        <select class="input" @bind="p.SciExitShareholder">
+                            <option value="CH">Associé Suisse uniquement</option>
+                            <option value="FR">Associé France uniquement</option>
+                            <option value="Both">Les deux associés (FR + CH)</option>
+                        </select>
+                    </div>
+                </div>
+            }
+        </div>
+
+        <div style="background:var(--surface-2); padding:12px 14px; border-radius:12px; border:1px solid var(--border);">
+            <label style="display:flex; align-items:center; gap:8px; font-weight:600; font-size:13.5px; cursor:pointer; margin-bottom:10px;">
+                <input type="checkbox" @bind="p.IncludePrevoyanceExit" />
+                🛡️ Intégrer Prévoyance Exit à @p.RetirementAge ans
+            </label>
+
+            <div class="field" style="margin-bottom:8px;">
+                <label>Compte 2e pilier lié (pour éviter le double comptage)</label>
+                <select class="input" value="@(effectiveLppAccountId ?? "__NONE__")" @onchange="OnLppAccountChanged">
+                    <option value="__NONE__">Aucun (2e pilier non présent dans mes comptes)</option>
+                    @foreach (var acc in activeNonDebtAccounts)
+                    {
+                        var inst = vault.Institutions.FirstOrDefault(i => i.Id == acc.InstitutionId)?.Name ?? "Autre";
+                        <option value="@acc.Id">@inst — @acc.Name (@acc.Currency)</option>
+                    }
+                </select>
+            </div>
+
+            <div style="font-size:12.5px; color:var(--text-muted); line-height:1.5;">
+                @if (startLpp > 0m)
+                {
+                    <span>Compte <strong>@lppAccountLabel</strong> (@DisplayLabels.FormatCompactMoney(startLpp, baseCurr)) : retiré de la fortune à @p.RetirementAge ans et remplacé par </span>
+                }
+                else
+                {
+                    <span>À @p.RetirementAge ans : </span>
+                }
+                <strong>+@DisplayLabels.FormatMoney(lppNetCapitalBase, baseCurr)</strong> en capital net (le solde est converti en rente).<br />
+                Complément annuel puisé à la retraite (besoin net − rentes nettes) :
+                <strong>@DisplayLabels.FormatMoney(lppAnnualGapBase, baseCurr)/an</strong>
+                <span style="margin-left:6px;"><a href="prevoyance-exit" style="color:var(--accent);">Ajuster →</a></span>
+            </div>
+        </div>
+
+        <div style="background:var(--surface-2); padding:12px 14px; border-radius:12px; margin-top:12px; border:1px solid var(--border);">
+            <label style="display:flex; align-items:center; gap:8px; font-weight:600; font-size:13.5px; cursor:pointer; margin-bottom:10px;">
+                <input type="checkbox" @bind="p.RepayDebtsEnabled" />
+                🏠 Rembourser les dettes / hypothèques (prélèvement sur liquidités)
+            </label>
+            @if (p.RepayDebtsEnabled)
+            {
+                <div class="form-grid">
+                    <div class="field">
+                        <label>Année du remboursement</label>
+                        <input class="input" type="number" min="@DateTime.Today.Year" max="@(DateTime.Today.Year + 40)" @bind="p.DebtRepaymentYear" />
+                    </div>
+                    <div class="field">
+                        <label>Part de la dette remboursée (%)</label>
+                        <input class="input" type="number" min="5" max="100" step="5" @bind="p.DebtRepaymentPercent" />
+                    </div>
+                </div>
+                <div style="font-size:12px; color:var(--text-muted); margin-top:6px;">
+                    Le remboursement réduit d'autant vos actifs financiers liquides et supprime les intérêts futurs sur la part remboursée.
+                </div>
+            }
+        </div>
+    </div>
+</div>
+
+@* --- Tableau des jalons clés --- *@
+<div class="card">
+    <div class="card-title">Jalons clés de la projection (@(p.ShowInRealTerms ? $"{baseCurr} constants" : $"{baseCurr} nominaux"))</div>
+    <div class="table-wrap">
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th>Année / Âge</th>
+                    <th>Événement</th>
+                    <th class="num">Actifs financiers</th>
+                    <th class="num">2e pilier (LPP)</th>
+                    <th class="num">Immobilier</th>
+                    <th class="num">Dettes</th>
+                    <th class="num">Impôts / an</th>
+                    <th class="num">Fortune nette</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var pt in points.Where((x, idx) => idx == 0 || idx == points.Count - 1 || x.Age % 5 == 0 || !string.IsNullOrWhiteSpace(x.EventLabel)))
+                {
+                    <tr>
+                        <td><strong>@pt.Year</strong> <span style="color:var(--text-muted);">(@pt.Age ans)</span></td>
+                        <td>
+                            @if (!string.IsNullOrWhiteSpace(pt.EventLabel))
+                            {
+                                <span class="badge badge-accent">@pt.EventLabel</span>
+                            }
+                            else { <span style="color:var(--text-muted);">—</span> }
+                        </td>
+                        <td class="num pos">@DisplayLabels.FormatMoney(DisplayFin(pt, p.ShowInRealTerms), baseCurr)</td>
+                        <td class="num" style="color:var(--text-muted);">@DisplayLabels.FormatMoney(DisplayLpp(pt, p.ShowInRealTerms), baseCurr)</td>
+                        <td class="num">@DisplayLabels.FormatMoney(DisplayImmo(pt, p.ShowInRealTerms), baseCurr)</td>
+                        <td class="num neg">@DisplayLabels.FormatMoney(-DisplayDebt(pt, p.ShowInRealTerms), baseCurr)</td>
+                        <td class="num neg" style="font-size:12.5px;">@DisplayLabels.FormatMoney(-pt.AnnualTaxPaid, baseCurr)</td>
+                        <td class="num" style="font-weight:700;">@DisplayLabels.FormatMoney(DisplayVal(pt, p.ShowInRealTerms), baseCurr)</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+</div>
+
+@code {
+    private WealthProjectionSimulation _proj = new();
+    private string _statusMsg = string.Empty;
+    private int _selectedIdx = -1;
+
+    private sealed record ProjectionPoint(
+        int Year,
+        int Age,
+        decimal FinancialAssets,
+        decimal LppBalance,
+        decimal RealEstate,
+        decimal Debt,
+        decimal NetWorth,
+        decimal AnnualTaxPaid,
+        decimal CumulativeTaxes,
+        decimal InflationFactor,
+        string EventLabel
+    );
+
+    protected override void OnInitialized()
+    {
+        _proj = VaultState.Vault.Projection ?? new WealthProjectionSimulation();
+    }
+
+    private void OnLppAccountChanged(ChangeEventArgs e)
+    {
+        var val = e.Value?.ToString();
+        _proj.LppAccountId = string.IsNullOrWhiteSpace(val) ? "__NONE__" : val;
+    }
+
+    private static string? ResolveLppAccountId(PatrimoineVault vault, List<Account> activeNonDebt, WealthProjectionSimulation p)
+    {
+        if (p.LppAccountId == "__NONE__") return null;
+        if (!string.IsNullOrWhiteSpace(p.LppAccountId) && activeNonDebt.Any(a => a.Id == p.LppAccountId))
+            return p.LppAccountId;
+
+        // Auto-detect Publica / 2nd pillar / LPP account
+        var match = activeNonDebt.FirstOrDefault(a =>
+        {
+            var inst = vault.Institutions.FirstOrDefault(i => i.Id == a.InstitutionId)?.Name ?? "";
+            var typeName = vault.GetAccountType(a).Name;
+            var text = $"{inst} {a.Name} {typeName}".ToLowerInvariant();
+            return text.Contains("publica")
+                   || text.Contains("lpp")
+                   || text.Contains("2e pilier")
+                   || text.Contains("2ème pilier")
+                   || text.Contains("2eme pilier")
+                   || text.Contains("caisse de pension");
+        });
+        return match?.Id;
+    }
+
+    private async Task SaveProjection()
+    {
+        VaultState.Vault.Projection = _proj;
+        await VaultState.PersistAsync();
+        _statusMsg = "Projection patrimoniale enregistrée dans votre coffre local.";
+    }
+
+    private static decimal DisplayVal(ProjectionPoint? pt, bool real) => pt is null ? 0m : (real ? pt.NetWorth / pt.InflationFactor : pt.NetWorth);
+    private static decimal DisplayFin(ProjectionPoint? pt, bool real) => pt is null ? 0m : (real ? pt.FinancialAssets / pt.InflationFactor : pt.FinancialAssets);
+    private static decimal DisplayLpp(ProjectionPoint? pt, bool real) => pt is null ? 0m : (real ? pt.LppBalance / pt.InflationFactor : pt.LppBalance);
+    private static decimal DisplayImmo(ProjectionPoint? pt, bool real) => pt is null ? 0m : (real ? pt.RealEstate / pt.InflationFactor : pt.RealEstate);
+    private static decimal DisplayDebt(ProjectionPoint? pt, bool real) => pt is null ? 0m : (real ? pt.Debt / pt.InflationFactor : pt.Debt);
+
+    private static List<ProjectionPoint> BuildProjection(
+        WealthProjectionSimulation p,
+        PrevoyanceExitSimulation prevSim,
+        decimal startFin,
+        decimal startLpp,
+        decimal startImmo,
+        decimal startDebt,
+        decimal avgMortgageRatePct,
+        decimal sciExitNetBase,
+        decimal lppTargetTotalBase,
+        decimal lppNetCapitalBase,
+        decimal lppAnnualGapBase)
+    {
+        var list = new List<ProjectionPoint>();
+        var startYear = DateTime.Today.Year;
+        var horizon = Math.Clamp(p.EndAge - p.CurrentAge, 5, 55);
+        var yearsToRetirement = Math.Max(1, p.RetirementAge - p.CurrentAge);
+
+        decimal fin = startFin;
+        decimal lpp = startLpp;
+        decimal immo = startImmo;
+        decimal debt = startDebt;
+        decimal infl = 1m;
+        decimal cumTaxes = 0m;
+
+        var rFin = p.FinancialReturnPercent / 100m;
+        var rLpp = Math.Max(0m, p.LppReturnPercent) / 100m;
+        var rImmo = p.RealEstateReturnPercent / 100m;
+        var rInfl = p.InflationPercent / 100m;
+        var rDebt = avgMortgageRatePct / 100m;
+        var finTaxDrag = Math.Max(0m, p.FinancialTaxDragPercent) / 100m;
+
+        for (int i = 0; i <= horizon; i++)
+        {
+            var year = startYear + i;
+            var age = p.CurrentAge + i;
+            var events = new List<string>();
+            decimal annualTax = 0m;
+
+            if (i > 0)
+            {
+                infl *= (1m + rInfl);
+                fin = fin * (1m + rFin);
+                immo = immo * (1m + rImmo);
+
+                // Mortgage interest outflow
+                if (p.IncludeMortgageInterest && debt > 0m)
+                {
+                    var interest = debt * rDebt;
+                    fin -= interest;
+                }
+
+                // Regular mortgage amortization (paid from liquid assets -> reduces BOTH fin and debt)
+                var amort = Math.Min(debt, p.AnnualMortgageAmortization);
+                if (amort > 0m)
+                {
+                    debt -= amort;
+                    fin -= amort;
+                }
+
+                if (age <= p.RetirementAge)
+                {
+                    var contribInfl = p.IndexSavingsToInflation ? infl : 1m;
+                    fin += Math.Max(0m, p.AnnualSavingsBeforeRetirement) * contribInfl;
+
+                    if (lpp > 0m || p.AnnualLppContribution > 0m)
+                    {
+                        lpp = lpp * (1m + rLpp) + Math.Max(0m, p.AnnualLppContribution) * contribInfl;
+                    }
+                }
+                else if (p.IncludePrevoyanceExit)
+                {
+                    fin -= lppAnnualGapBase * infl;
+                }
+
+                if (p.IncludeSciExit && year == p.SciExitYear)
+                {
+                    fin += sciExitNetBase;
+                    events.Add("🏛️ SCI Exit");
+                }
+
+                if (p.IncludePrevoyanceExit && age == p.RetirementAge)
+                {
+                    lpp = 0m;
+                    fin += lppNetCapitalBase;
+                    events.Add("🛡️ Retraite LPP");
+                }
+                else if (age > p.RetirementAge && !p.IncludePrevoyanceExit && lpp > 0m)
+                {
+                    lpp *= (1m + rLpp);
+                }
+
+                // Optional one-off debt / mortgage repayment
+                if (p.RepayDebtsEnabled && year == p.DebtRepaymentYear && debt > 0m)
+                {
+                    var repayAmt = debt * (Math.Clamp(p.DebtRepaymentPercent, 0m, 100m) / 100m);
+                    debt -= repayAmt;
+                    fin -= repayAmt;
+                    events.Add($"🏠 Remb. dettes ({p.DebtRepaymentPercent:0}%)");
+                }
+
+                // Annual fiscal cost: Geneva ISF (LIPP Art. 58/59 on taxable net wealth excluding 2nd pillar) + financial income tax drag
+                if (p.IncludeAnnualTaxes)
+                {
+                    var taxableNetWealth = Math.Max(0m, fin + immo - debt);
+                    var isf = ComputeGenevaWealthTaxLipp59(taxableNetWealth, prevSim.IsMarried, prevSim.GenevaCommunalCentimes);
+                    var invTax = Math.Max(0m, fin) * finTaxDrag;
+                    annualTax = isf + invTax;
+                    fin -= annualTax;
+                    cumTaxes += annualTax;
+                }
+            }
+            else
+            {
+                if (p.IncludeSciExit && year == p.SciExitYear)
+                {
+                    fin += sciExitNetBase;
+                    events.Add("🏛️ SCI Exit");
+                }
+                if (p.IncludePrevoyanceExit && age == p.RetirementAge)
+                {
+                    lpp = 0m;
+                    fin += lppNetCapitalBase;
+                    events.Add("🛡️ Retraite LPP");
+                }
+                if (p.RepayDebtsEnabled && year == p.DebtRepaymentYear && debt > 0m)
+                {
+                    var repayAmt = debt * (Math.Clamp(p.DebtRepaymentPercent, 0m, 100m) / 100m);
+                    debt -= repayAmt;
+                    fin -= repayAmt;
+                    events.Add($"🏠 Remb. dettes ({p.DebtRepaymentPercent:0}%)");
+                }
+            }
+
+            list.Add(new ProjectionPoint(
+                Year: year,
+                Age: age,
+                FinancialAssets: Math.Round(fin, 0),
+                LppBalance: Math.Round(lpp, 0),
+                RealEstate: Math.Round(immo, 0),
+                Debt: Math.Round(debt, 0),
+                NetWorth: Math.Round(fin + lpp + immo - debt, 0),
+                AnnualTaxPaid: Math.Round(annualTax, 0),
+                CumulativeTaxes: Math.Round(cumTaxes, 0),
+                InflationFactor: infl,
+                EventLabel: string.Join(" · ", events)
+            ));
+        }
+
+        return list;
+    }
+
+    private static decimal ComputeGenevaWealthTaxLipp59(decimal netWealth, bool isMarried, decimal communalCentimes)
+    {
+        if (netWealth <= 0m) return 0m;
+        var socialDeduction = isMarried ? 177_596m : 88_798m;
+        var taxable = Math.Max(0m, netWealth - socialDeduction);
+        if (taxable <= 0m) return 0m;
+
+        (decimal Upper, decimal BasePermille, decimal SuppPermille)[] brackets =
+        [
+            (118_398m,   1.4875m, 0.0000m),
+            (236_795m,   1.9125m, 0.0956m),
+            (355_193m,   2.3375m, 0.1169m),
+            (473_591m,   2.5500m, 0.2550m),
+            (710_387m,   2.7625m, 0.2763m),
+            (947_182m,   2.9750m, 0.4463m),
+            (1_183_977m, 3.1875m, 0.4781m),
+            (1_420_773m, 3.4000m, 0.6800m),
+            (1_775_966m, 3.6125m, 0.7225m),
+            (3_551_932m, 3.8250m, 0.9563m)
+        ];
+
+        decimal baseTax = 0m;
+        decimal suppTax = 0m;
+        decimal prevUpper = 0m;
+
+        foreach (var b in brackets)
+        {
+            if (taxable <= prevUpper) break;
+            var slice = Math.Min(taxable, b.Upper) - prevUpper;
+            baseTax += slice * (b.BasePermille / 1000m);
+            suppTax += slice * (b.SuppPermille / 1000m);
+            prevUpper = b.Upper;
+        }
+
+        if (taxable > prevUpper)
+        {
+            var topSlice = taxable - prevUpper;
+            baseTax += topSlice * (3.8250m / 1000m);
+            suppTax += topSlice * (1.1475m / 1000m);
+        }
+
+        var multiplier = 1m + 0.475m + 0.01m + (Math.Max(0m, communalCentimes) / 100m);
+        return (baseTax * multiplier) + suppTax;
+    }
+
+    private decimal ComputeSciExitNetProceedsBase(PatrimoineVault vault, string who, string baseCurr)
+    {
+        var s = vault.SciExit ?? new SciExitSimulation();
+        var vnc = Math.Max(0m, (s.PurchasePrice + s.AcquisitionAndWorks) - s.AccumulatedDepreciation);
+        var netSale = Math.Max(0m, s.SalePrice - s.SellingCosts);
+        var taxable = Math.Max(0m, (netSale - vnc) - s.TaxLossCarryForward);
+        decimal isTax = s.EligibleReducedIsRate && s.ReducedIsThreshold > 0m
+            ? Math.Min(taxable, s.ReducedIsThreshold) * (s.ReducedIsRate / 100m) + Math.Max(0m, taxable - s.ReducedIsThreshold) * (s.NormalIsRate / 100m)
+            : taxable * (s.NormalIsRate / 100m);
+
+        var cash = netSale - s.RemainingBankLoan - isTax + s.ExistingSciCash;
+        var grossBoni = Math.Max(0m, cash - (s.ShareholderFrCca + s.ShareholderChCca) - s.ShareCapital - s.DissolutionCosts);
+        var distBoni = Math.Max(0m, grossBoni * (1m - s.PartitionTaxRate / 100m));
+
+        var frPct = Math.Clamp(s.ShareholderFrPercent, 0m, 100m);
+        var chPct = 100m - frPct;
+
+        var frBoni = distBoni * (frPct / 100m);
+        var frNet = s.ShareholderFrCca + s.ShareCapital * (frPct / 100m) + frBoni * (1m - s.FrDividendTaxRate / 100m);
+
+        var chBoni = distBoni * (chPct / 100m);
+        var chWh = chBoni * (s.FrWithholdingRateForCh / 100m);
+        var chDom = chBoni * (s.ChQualifiedParticipation ? s.ChTaxableDividendPercent / 100m : 1m) * (s.ChMarginalTaxRate / 100m);
+        var chTax = chWh + Math.Max(0m, chDom - (s.ChApplyTaxCredit ? Math.Min(chWh, chDom) : 0m));
+        var chNet = s.ShareholderChCca + s.ShareCapital * (chPct / 100m) + (chBoni - chTax);
+
+        var eurNet = who switch
+        {
+            "FR" => frNet,
+            "Both" => frNet + chNet,
+            _ => chNet
+        };
+        return Currency.Convert(eurNet, "EUR", baseCurr, vault.ExchangeRates);
+    }
+
+    private static decimal ComputeProjectedLppAtRetirement(decimal startLpp, WealthProjectionSimulation p)
+    {
+        var years = Math.Max(0, p.RetirementAge - p.CurrentAge);
+        var rLpp = Math.Max(0m, p.LppReturnPercent) / 100m;
+        var rInfl = p.InflationPercent / 100m;
+        decimal lpp = startLpp;
+        decimal infl = 1m;
+        for (int i = 1; i <= years; i++)
+        {
+            infl *= (1m + rInfl);
+            var contribInfl = p.IndexSavingsToInflation ? infl : 1m;
+            if (lpp > 0m || p.AnnualLppContribution > 0m)
+                lpp = lpp * (1m + rLpp) + Math.Max(0m, p.AnnualLppContribution) * contribInfl;
+        }
+        return lpp;
+    }
+
+    private static (decimal TotalLppChf, decimal NetCapitalChf, decimal MonthlyGapChf) ComputePrevoyanceExitSummary(PatrimoineVault vault, decimal? lppCapitalOverrideChf = null)
+    {
+        var s = vault.PrevoyanceExit ?? new PrevoyanceExitSimulation();
+        var totalLpp = lppCapitalOverrideChf ?? s.LppTotalCapital;
+        var pct = Math.Clamp(s.CapitalWithdrawPercent, 0m, 100m);
+        var grossCap = totalLpp * (pct / 100m);
+        var renteCap = totalLpp - grossCap;
+
+        var capTaxRate = s.CustomCapitalTaxRateOverride ?? (s.IsMarried ? 7.4m : 8.6m);
+        var netCap = Math.Max(0m, grossCap * (1m - capTaxRate / 100m));
+
+        var annualGross = (s.AvsMonthlyGross * 12m) + (renteCap * s.ConversionRatePercent / 100m) + s.OtherAnnualIncome;
+        var incTaxRate = s.CustomIncomeTaxRateOverride ?? (s.IsMarried ? 16.5m : 22.0m);
+        var monthlyNet = (annualGross * (1m - incTaxRate / 100m)) / 12m;
+        var gap = s.TargetMonthlyNetNeed - monthlyNet;
+
+        return (totalLpp, netCap, gap);
+    }
+
+    private static string F(double v) => v.ToString("0.##", CultureInfo.InvariantCulture);
+}

@@ -1,0 +1,741 @@
+@page "/comptes"
+@inject VaultStateService VaultState
+@inject PortfolioAnalyticsService Analytics
+@inject CurrencyService Currency
+
+<PageTitle>Comptes & Titres — Patrimoine</PageTitle>
+
+@{
+    var vault = VaultState.Vault;
+    var baseCurr = vault.Settings.BaseCurrency;
+    var debtSummary = Analytics.GetDebtSummary(vault);
+    var debtAccounts = vault.Accounts.Where(a => a.IsActive && vault.IsDebtAccount(a)).ToList();
+}
+
+<div class="page-header">
+    <div>
+        <h1 class="page-title">Comptes, Titres &amp; Hypothèques</h1>
+        <p class="page-subtitle">Gérez vos établissements, comptes multi-devises, dettes, hypothèques et historiques de relevés</p>
+    </div>
+    <div class="btn-row">
+        <button class="btn btn-secondary" @onclick="() => _showTypesModal = true">🏷️ Types de compte</button>
+        <button class="btn btn-secondary" @onclick="OpenNewInstitution">+ Établissement</button>
+        <button class="btn btn-secondary" @onclick="OpenNewDebt">🏠 + Dette / Hypothèque</button>
+        <button class="btn btn-primary" @onclick="() => OpenNewAccount(null)">+ Compte</button>
+    </div>
+</div>
+
+@if (debtAccounts.Count > 0)
+{
+    <div class="card" style="margin-bottom: 18px; border-left: 4px solid var(--red);">
+        <div class="card-title">
+            <span>🏠 Dettes &amp; Hypothèques (@debtAccounts.Count)</span>
+            <span class="badge badge-neg">
+                Total : @DisplayLabels.FormatMoney(-debtSummary.TotalDebtsBase, baseCurr)
+            </span>
+        </div>
+
+        <div class="grid-3" style="margin-bottom: 14px;">
+            <div style="background:var(--surface-2); padding:12px 14px; border-radius:12px;">
+                <div class="kpi-label">Taux d'endettement</div>
+                <div style="font-size:18px; font-weight:700; margin-top:3px;">
+                    @debtSummary.DebtToAssetRatioPercent.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)%
+                </div>
+                <div class="kpi-sub">Dettes / Actifs bruts</div>
+            </div>
+            <div style="background:var(--surface-2); padding:12px 14px; border-radius:12px;">
+                <div class="kpi-label">Intérêts annuels estimés</div>
+                <div style="font-size:18px; font-weight:700; margin-top:3px; color:var(--red);">
+                    @DisplayLabels.FormatMoney(debtSummary.EstimatedAnnualInterestBase, baseCurr)
+                </div>
+                <div class="kpi-sub">Selon les taux enregistrés</div>
+            </div>
+            <div style="background:var(--surface-2); padding:12px 14px; border-radius:12px;">
+                <div class="kpi-label">Mensualités totales</div>
+                <div style="font-size:18px; font-weight:700; margin-top:3px;">
+                    @DisplayLabels.FormatMoney(debtSummary.EstimatedMonthlyPaymentBase, baseCurr)
+                </div>
+                <div class="kpi-sub">Par mois (converti en @baseCurr)</div>
+            </div>
+        </div>
+
+        <div class="table-wrap">
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        <th>Dette / Hypothèque</th>
+                        <th>Catégorie</th>
+                        <th class="num">Taux</th>
+                        <th>Échéance</th>
+                        <th class="num">Mensualité</th>
+                        <th class="num">Capital restant dû</th>
+                        <th class="num">Actions</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var d in debtAccounts)
+                    {
+                        var inst = vault.Institutions.FirstOrDefault(i => i.Id == d.InstitutionId);
+                        var snap = Analytics.GetLatestSnapshot(vault, d.Id);
+                        var capitalBase = snap is null ? 0m : Math.Abs(Analytics.GetSnapshotValue(snap, d, baseCurr, vault.ExchangeRates, signed: false));
+                        <tr>
+                            <td>
+                                <div style="font-weight:600;">@d.Name</div>
+                                <div style="font-size:11.5px; color:var(--text-muted);">
+                                    @(inst?.Name ?? "Autre") @(!string.IsNullOrWhiteSpace(d.AccountNumber) ? $"· {d.AccountNumber}" : "")
+                                </div>
+                            </td>
+                            <td>
+                                <span class="badge badge-neg">
+                                    @(string.IsNullOrWhiteSpace(d.DebtCategory) ? "Dette / Hypothèque" : d.DebtCategory)
+                                </span>
+                            </td>
+                            <td class="num">
+                                @(d.InterestRate.HasValue ? $"{d.InterestRate.Value.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)}%" : "—")
+                            </td>
+                            <td style="font-size:13px; color:var(--text-muted);">
+                                @(d.MaturityDate.HasValue ? d.MaturityDate.Value.ToString("dd.MM.yyyy") : "—")
+                            </td>
+                            <td class="num">
+                                @(d.MonthlyPayment.HasValue ? DisplayLabels.FormatMoney(d.MonthlyPayment.Value, d.Currency) : "—")
+                            </td>
+                            <td class="num neg" style="font-weight:700;">
+                                @DisplayLabels.FormatMoney(-capitalBase, baseCurr)
+                            </td>
+                            <td class="num">
+                                <div class="btn-row" style="justify-content:flex-end;">
+                                    <button class="btn btn-primary btn-sm" @onclick="() => OpenNewSnapshot(d)">+ Solde</button>
+                                    <button class="btn btn-secondary btn-sm" @onclick="() => OpenEditAccount(d)">✎</button>
+                                </div>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    </div>
+}
+
+@if (vault.Institutions.Count == 0)
+{
+    <div class="card" style="text-align:center; padding:40px;">
+        <p style="color:var(--text-muted); margin-bottom:14px;">Aucun établissement configuré pour l'instant.</p>
+        <button class="btn btn-primary" @onclick="OpenNewInstitution">Ajouter un premier établissement</button>
+    </div>
+}
+
+@for (int instIdx = 0; instIdx < vault.Institutions.Count; instIdx++)
+{
+    var inst = vault.Institutions[instIdx];
+    var isFirstInst = instIdx == 0;
+    var isLastInst = instIdx == vault.Institutions.Count - 1;
+    var instAccounts = vault.Accounts.Where(a => a.InstitutionId == inst.Id).ToList();
+    var instTotal = instAccounts.Sum(a =>
+    {
+        var s = Analytics.GetLatestSnapshot(vault, a.Id);
+        return s is null ? 0m : Analytics.GetSnapshotValue(s, a, baseCurr, vault.ExchangeRates, signed: true, isDebtOverride: vault.IsDebtAccount(a));
+    });
+
+    <div class="card" style="margin-bottom: 16px;">
+        <div class="card-title" style="margin-bottom:12px;">
+            <div style="display:flex; align-items:center; gap:10px;">
+                <span class="dot" style="background:@inst.Color; width:12px; height:12px;"></span>
+                <span style="font-size:17px; font-weight:700;">@inst.Name</span>
+                <span class="badge badge-neutral">@inst.Country</span>
+            </div>
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                <span style="font-size:16px; font-weight:700; font-variant-numeric:tabular-nums;">
+                    @DisplayLabels.FormatMoney(instTotal, baseCurr)
+                </span>
+                @if (vault.Institutions.Count > 1)
+                {
+                    <button class="btn btn-secondary btn-sm" disabled="@isFirstInst" title="Monter" @onclick="() => VaultState.MoveInstitutionAsync(inst.Id, -1)">↑</button>
+                    <button class="btn btn-secondary btn-sm" disabled="@isLastInst" title="Descendre" @onclick="() => VaultState.MoveInstitutionAsync(inst.Id, 1)">↓</button>
+                }
+                <button class="btn btn-secondary btn-sm" @onclick="() => OpenNewAccount(inst.Id)">+ Compte</button>
+                <button class="btn btn-secondary btn-sm" @onclick="() => OpenEditInstitution(inst)">✎</button>
+            </div>
+        </div>
+
+        @if (instAccounts.Count == 0)
+        {
+            <div style="color:var(--text-muted); font-size:13px;">Aucun compte dans cet établissement.</div>
+        }
+        else
+        {
+            <div class="table-wrap">
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>Compte</th>
+                            <th>Type</th>
+                            <th>Dernier relevé</th>
+                            <th class="num">Solde natif</th>
+                            <th class="num">Équiv. @baseCurr</th>
+                            <th class="num">Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var acc in instAccounts)
+                        {
+                            var accType = vault.GetAccountType(acc);
+                            var isDebt = accType.IsDebt;
+                            var latest = Analytics.GetLatestSnapshot(vault, acc.Id);
+                            var valNative = latest is null ? 0m : Analytics.GetSnapshotValue(latest, acc, acc.Currency, vault.ExchangeRates, signed: true, isDebtOverride: isDebt);
+                            var valBase = latest is null ? 0m : Analytics.GetSnapshotValue(latest, acc, baseCurr, vault.ExchangeRates, signed: true, isDebtOverride: isDebt);
+                            var isExpanded = _expandedAccountId == acc.Id;
+
+                            <tr>
+                                <td>
+                                    <div style="font-weight:600; cursor:pointer;" @onclick="() => ToggleExpand(acc.Id)">
+                                        @(isExpanded ? "▾" : "▸") @acc.Name
+                                    </div>
+                                    <div style="font-size:11.5px; color:var(--text-muted);">
+                                        @acc.AccountNumber
+                                        @if (isDebt)
+                                        {
+                                            @if (acc.InterestRate.HasValue)
+                                            {
+                                                <span> · @acc.InterestRate.Value.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)%</span>
+                                            }
+                                            @if (acc.MaturityDate.HasValue)
+                                            {
+                                                <span> · éch. @acc.MaturityDate.Value.ToString("dd.MM.yyyy")</span>
+                                            }
+                                        }
+                                    </div>
+                                </td>
+                                <td>
+                                    <span class="badge @(isDebt ? "badge-neg" : "badge-neutral")">
+                                        <span class="dot" style="background:@accType.Color; width:7px; height:7px;"></span>
+                                        @accType.Name
+                                    </span>
+                                </td>
+                                <td style="color:var(--text-muted); font-size:13px;">
+                                    @(latest is null ? "Aucun" : latest.Date.ToString("dd.MM.yyyy"))
+                                    @if (latest?.Positions.Count > 0)
+                                    {
+                                        <span class="badge badge-accent" style="margin-left:5px;">@latest.Positions.Count titres</span>
+                                    }
+                                </td>
+                                <td class="num @(isDebt ? "neg" : "")">@DisplayLabels.FormatMoney(valNative, acc.Currency)</td>
+                                <td class="num @(isDebt ? "neg" : "")" style="font-weight:600;">@DisplayLabels.FormatMoney(valBase, baseCurr)</td>
+                                <td class="num">
+                                    <div class="btn-row" style="justify-content:flex-end;">
+                                        <button class="btn btn-primary btn-sm" @onclick="() => OpenNewSnapshot(acc)">+ Relevé</button>
+                                        <button class="btn btn-secondary btn-sm" @onclick="() => ToggleExpand(acc.Id)">Détails</button>
+                                        <button class="btn btn-secondary btn-sm" @onclick="() => OpenEditAccount(acc)">✎</button>
+                                    </div>
+                                </td>
+                            </tr>
+
+                            @if (isExpanded)
+                            {
+                                <tr>
+                                    <td colspan="6" style="background:var(--surface-2); padding:14px;">
+                                        @if (latest is not null && latest.Positions.Count > 0)
+                                        {
+                                            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
+                                                <div style="font-size:12.5px; font-weight:700;">
+                                                    Positions au @latest.Date.ToString("dd.MM.yyyy") (Liquidités : @DisplayLabels.FormatMoney(latest.CashBalance, acc.Currency))
+                                                </div>
+                                                <button class="btn btn-secondary btn-sm" @onclick="() => OpenEditSnapshot(acc, latest)">
+                                                    ✎ Modifier positions / ISIN
+                                                </button>
+                                            </div>
+                                            <table class="data-table" style="margin-bottom:14px;">
+                                                <thead>
+                                                    <tr>
+                                                        <th>Titre</th>
+                                                        <th>ISIN</th>
+                                                        <th class="num">Qté</th>
+                                                        <th class="num">Cours</th>
+                                                        <th class="num">Valeur</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody>
+                                                    @foreach (var p in latest.Positions)
+                                                    {
+                                                        <tr>
+                                                            <td><strong>@p.Name</strong> <span style="color:var(--text-muted); font-size:12px;">@p.Symbol</span></td>
+                                                            <td style="font-size:12px; color:var(--text-muted);">@p.Isin</td>
+                                                            <td class="num">@p.Quantity.ToString("0.####")</td>
+                                                            <td class="num">@DisplayLabels.FormatMoney(p.UnitPrice, p.Currency)</td>
+                                                            <td class="num" style="font-weight:600;">@DisplayLabels.FormatMoney(p.MarketValue, p.Currency)</td>
+                                                        </tr>
+                                                    }
+                                                </tbody>
+                                            </table>
+                                        }
+
+                                        @{
+                                            var history = vault.Snapshots
+                                                .Where(s => s.AccountId == acc.Id)
+                                                .OrderByDescending(s => s.Date)
+                                                .ToList();
+                                        }
+                                        <div style="font-size:12.5px; font-weight:700; margin-bottom:6px;">
+                                            Historique des relevés (@history.Count)
+                                        </div>
+                                        @if (history.Count == 0)
+                                        {
+                                            <div style="font-size:12.5px; color:var(--text-muted);">Aucun relevé enregistré.</div>
+                                        }
+                                        else
+                                        {
+                                            <div style="display:flex; flex-direction:column; gap:6px;">
+                                                @foreach (var snap in history)
+                                                {
+                                                    var snapVal = Analytics.GetSnapshotValue(snap, acc, acc.Currency, vault.ExchangeRates);
+                                                    <div style="display:flex; justify-content:space-between; align-items:center; background:var(--surface); padding:8px 12px; border-radius:10px; border:1px solid var(--border); font-size:13px; flex-wrap:wrap; gap:8px;">
+                                                        <div>
+                                                            <strong>@snap.Date.ToString("dd.MM.yyyy")</strong>
+                                                            <span style="color:var(--text-muted); margin-left:8px;">
+                                                                Cash : @DisplayLabels.FormatMoney(snap.CashBalance, acc.Currency)
+                                                                · @snap.Positions.Count pos.
+                                                                @if (snap.NetCashFlow != 0m)
+                                                                {
+                                                                    <span> · Flux : @DisplayLabels.FormatMoney(snap.NetCashFlow, acc.Currency, showSign: true)</span>
+                                                                }
+                                                            </span>
+                                                        </div>
+                                                        <div class="btn-row">
+                                                            <strong style="font-variant-numeric:tabular-nums;">@DisplayLabels.FormatMoney(snapVal, acc.Currency)</strong>
+                                                            <button class="btn btn-secondary btn-sm" @onclick="() => OpenEditSnapshot(acc, snap)">✎ Modifier</button>
+                                                            <button class="btn btn-danger btn-sm" @onclick="() => VaultState.DeleteSnapshotAsync(snap.Id)">Suppr.</button>
+                                                        </div>
+                                                    </div>
+                                                }
+                                            </div>
+                                        }
+                                    </td>
+                                </tr>
+                            }
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </div>
+}
+
+@* --- Modal Établissement --- *@
+@if (_editingInstitution is not null)
+{
+    <div class="modal-backdrop" @onclick="() => _editingInstitution = null">
+        <div class="modal-card" @onclick:stopPropagation="true">
+            <h3 style="margin-top:0;">@(_isNewInstitution ? "Nouvel établissement" : "Modifier l'établissement")</h3>
+            <div class="form-grid">
+                <div class="field">
+                    <label>Nom de la banque / courtier</label>
+                    <input class="input" @bind="_editingInstitution.Name" placeholder="Ex: UBS, Swissquote, IBKR" />
+                </div>
+                <div class="field">
+                    <label>Pays (ISO)</label>
+                    <input class="input" @bind="_editingInstitution.Country" placeholder="CH" />
+                </div>
+                <div class="field">
+                    <label>Couleur</label>
+                    <input class="input" type="color" @bind="_editingInstitution.Color" style="height:40px; padding:4px;" />
+                </div>
+            </div>
+            <div class="field" style="margin-top:12px;">
+                <label>Notes</label>
+                <input class="input" @bind="_editingInstitution.Notes" placeholder="Optionnel" />
+            </div>
+            <div class="btn-row" style="justify-content:space-between; margin-top:18px;">
+                @if (!_isNewInstitution)
+                {
+                    <button class="btn btn-danger" @onclick="DeleteInstitution">Supprimer</button>
+                }
+                else { <span></span> }
+                <div class="btn-row">
+                    <button class="btn btn-secondary" @onclick="() => _editingInstitution = null">Annuler</button>
+                    <button class="btn btn-primary" @onclick="SaveInstitution">Enregistrer</button>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+@* --- Modal Compte --- *@
+@if (_editingAccount is not null)
+{
+    <div class="modal-backdrop" @onclick="() => _editingAccount = null">
+        <div class="modal-card" @onclick:stopPropagation="true">
+            <h3 style="margin-top:0;">@(_isNewAccount ? "Nouveau compte" : "Modifier le compte")</h3>
+            <div class="form-grid">
+                <div class="field">
+                    <label>Établissement</label>
+                    <select class="input" @bind="_editingAccount.InstitutionId">
+                        @foreach (var inst in vault.Institutions)
+                        {
+                            <option value="@inst.Id">@inst.Name</option>
+                        }
+                    </select>
+                </div>
+                <div class="field">
+                    <label>Nom du compte</label>
+                    <input class="input" @bind="_editingAccount.Name" placeholder="Ex: Portefeuille Titres" />
+                </div>
+                <div class="field">
+                    <label>Type de compte</label>
+                    <select class="input" @bind="_editingAccountTypeId">
+                        @foreach (var t in vault.AccountTypes)
+                        {
+                            <option value="@t.Id">@t.Name @(t.IsDebt ? "(Dette)" : "")</option>
+                        }
+                    </select>
+                </div>
+                <div class="field">
+                    <label>Devise principale</label>
+                    <select class="input" @bind="_editingAccount.Currency">
+                        @foreach (var r in vault.ExchangeRates)
+                        {
+                            <option value="@r.Currency">@r.Currency</option>
+                        }
+                    </select>
+                </div>
+                <div class="field">
+                    <label>IBAN / Numéro (masqué)</label>
+                    <input class="input" @bind="_editingAccount.AccountNumber" placeholder="CH93 •••• 1234" />
+                </div>
+                @if (!IsSelectedEditingTypeDebt)
+                {
+                    <div class="field">
+                        <label>Rendement / Revenu passif estimé (%/an)</label>
+                        <input class="input" type="number" step="0.1" @bind="_editingAccount.EstimatedYieldPercent" placeholder="Ex: 2.50 (loyer, intérêts)" />
+                    </div>
+                }
+            </div>
+
+            @if (IsSelectedEditingTypeDebt)
+            {
+                <div style="margin-top:14px; padding-top:14px; border-top:1px solid var(--border);">
+                    <div style="font-size:12.5px; font-weight:700; margin-bottom:10px; color:var(--red);">
+                        🏠 Détails de la dette / hypothèque
+                    </div>
+                    <div class="form-grid">
+                        <div class="field">
+                            <label>Catégorie</label>
+                            <select class="input" @bind="_editingAccount.DebtCategory">
+                                <option value="Hypothèque taux fixe">Hypothèque taux fixe</option>
+                                <option value="Hypothèque SARON">Hypothèque SARON</option>
+                                <option value="Hypothèque variable">Hypothèque variable</option>
+                                <option value="Crédit privé">Crédit privé</option>
+                                <option value="Leasing">Leasing</option>
+                                <option value="Autre dette">Autre dette</option>
+                            </select>
+                        </div>
+                        <div class="field">
+                            <label>Taux d'intérêt annuel (%)</label>
+                            <input class="input" type="number" step="0.01" @bind="_editingAccount.InterestRate" placeholder="Ex: 1.65" />
+                        </div>
+                        <div class="field">
+                            <label>Date d'échéance / renouvellement</label>
+                            <input class="input" type="date" @bind="_editingAccount.MaturityDate" />
+                        </div>
+                        <div class="field">
+                            <label>Mensualité / Amortissement (@_editingAccount.Currency)</label>
+                            <input class="input" type="number" step="0.01" @bind="_editingAccount.MonthlyPayment" placeholder="Ex: 1450" />
+                        </div>
+                    </div>
+                </div>
+            }
+            <div class="btn-row" style="justify-content:space-between; margin-top:18px;">
+                @if (!_isNewAccount)
+                {
+                    <button class="btn btn-danger" @onclick="DeleteAccount">Supprimer</button>
+                }
+                else { <span></span> }
+                <div class="btn-row">
+                    <button class="btn btn-secondary" @onclick="() => _editingAccount = null">Annuler</button>
+                    <button class="btn btn-primary" @onclick="SaveAccount">Enregistrer</button>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+@* --- Modal Relevé Manuel (Création / Édition avec ISIN) --- *@
+@if (_editingSnapshot is not null && _snapshotAccount is not null)
+{
+    <div class="modal-backdrop" @onclick="() => _editingSnapshot = null">
+        <div class="modal-card" style="max-width:880px;" @onclick:stopPropagation="true">
+            <h3 style="margin-top:0;">@(_isEditingExistingSnapshot ? "Modifier le relevé" : "Nouveau relevé") — @_snapshotAccount.Name (@_snapshotAccount.Currency)</h3>
+            <div class="form-grid">
+                <div class="field">
+                    <label>Date du relevé</label>
+                    <input class="input" type="date" @bind="_editingSnapshot.Date" />
+                </div>
+                <div class="field">
+                    <label>@(VaultState.Vault.IsDebtAccount(_snapshotAccount) ? $"Capital restant dû ({_snapshotAccount.Currency}, montant positif)" : $"Solde liquidités ({_snapshotAccount.Currency})")</label>
+                    <input class="input" type="number" step="0.01" @bind="_editingSnapshot.CashBalance" />
+                </div>
+                <div class="field">
+                    <label>@(VaultState.Vault.IsDebtAccount(_snapshotAccount) ? $"Amortissement / Remboursement période ({_snapshotAccount.Currency})" : $"Apports / Retraits nets sur période ({_snapshotAccount.Currency})")</label>
+                    <input class="input" type="number" step="0.01" @bind="_editingSnapshot.NetCashFlow" />
+                </div>
+            </div>
+
+            <div style="display:flex; justify-content:space-between; align-items:center; margin:16px 0 8px;">
+                <strong style="font-size:13.5px;">Positions titres &amp; ISIN (@_editingSnapshot.Positions.Count)</strong>
+                <button class="btn btn-secondary btn-sm" @onclick="AddManualPosition">+ Ajouter une position</button>
+            </div>
+
+            @if (_editingSnapshot.Positions.Count > 0)
+            {
+                <div class="table-wrap">
+                    <table class="data-table">
+                        <thead>
+                            <tr>
+                                <th>Nom du titre</th>
+                                <th>Symbole</th>
+                                <th>ISIN</th>
+                                <th>Classe</th>
+                                <th class="num">Qté</th>
+                                <th class="num">Cours</th>
+                                <th class="num">Rend. %</th>
+                                <th>Dev.</th>
+                                <th></th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var pos in _editingSnapshot.Positions)
+                            {
+                                <tr>
+                                    <td><input class="input" @bind="pos.Name" placeholder="Nom du titre" style="min-width:130px;" /></td>
+                                    <td><input class="input" @bind="pos.Symbol" placeholder="Ticker" style="width:76px;" /></td>
+                                    <td><input class="input" @bind="pos.Isin" placeholder="CH0038863350" style="width:124px;" /></td>
+                                    <td>
+                                        <select class="input" @bind="pos.AssetClass" style="width:104px;">
+                                            @foreach (var ac in Enum.GetValues<AssetClass>())
+                                            {
+                                                <option value="@ac">@DisplayLabels.AssetClassLabel(ac)</option>
+                                            }
+                                        </select>
+                                    </td>
+                                    <td><input class="input num" type="number" step="0.0001" @bind="pos.Quantity" style="width:78px;" /></td>
+                                    <td><input class="input num" type="number" step="0.01" @bind="pos.UnitPrice" style="width:86px;" /></td>
+                                    <td><input class="input num" type="number" step="0.1" @bind="pos.EstimatedYieldPercent" placeholder="2.5" style="width:68px;" /></td>
+                                    <td><input class="input" @bind="pos.Currency" placeholder="CHF" style="width:58px;" /></td>
+                                    <td><button class="btn btn-danger btn-sm" @onclick="() => _editingSnapshot.Positions.Remove(pos)">✕</button></td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+
+            <div class="btn-row" style="justify-content:flex-end; margin-top:18px;">
+                <button class="btn btn-secondary" @onclick="() => _editingSnapshot = null">Annuler</button>
+                <button class="btn btn-primary" @onclick="SaveSnapshot">Enregistrer le relevé</button>
+            </div>
+        </div>
+    </div>
+}
+
+@* --- Modal Gestion des Types de Compte --- *@
+@if (_showTypesModal)
+{
+    <div class="modal-backdrop" @onclick="() => _showTypesModal = false">
+        <div class="modal-card" style="max-width:720px;" @onclick:stopPropagation="true">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+                <h3 style="margin:0;">🏷️ Gérer les types de compte</h3>
+                <button class="btn btn-secondary btn-sm" @onclick="() => _showTypesModal = false">Fermer</button>
+            </div>
+            <AccountTypesEditor />
+        </div>
+    </div>
+}
+
+@code {
+    private bool _showTypesModal;
+    private string? _expandedAccountId;
+    private Institution? _editingInstitution;
+    private bool _isNewInstitution;
+
+    private Account? _editingAccount;
+    private string _editingAccountTypeId = nameof(AccountType.Brokerage);
+    private bool _isNewAccount;
+
+    private bool IsSelectedEditingTypeDebt =>
+        VaultState.Vault.AccountTypes.FirstOrDefault(t => t.Id == _editingAccountTypeId)?.IsDebt ?? false;
+
+    private StatementSnapshot? _editingSnapshot;
+    private Account? _snapshotAccount;
+    private bool _isEditingExistingSnapshot;
+
+    private void ToggleExpand(string id) => _expandedAccountId = _expandedAccountId == id ? null : id;
+
+    private void OpenNewInstitution()
+    {
+        _isNewInstitution = true;
+        _editingInstitution = new Institution { Color = "#007AFF", Country = "CH" };
+    }
+
+    private void OpenEditInstitution(Institution inst)
+    {
+        _isNewInstitution = false;
+        _editingInstitution = new Institution
+        {
+            Id = inst.Id, Name = inst.Name, Country = inst.Country, Color = inst.Color, Notes = inst.Notes
+        };
+    }
+
+    private async Task SaveInstitution()
+    {
+        if (_editingInstitution is null || string.IsNullOrWhiteSpace(_editingInstitution.Name)) return;
+        await VaultState.SaveInstitutionAsync(_editingInstitution);
+        _editingInstitution = null;
+    }
+
+    private async Task DeleteInstitution()
+    {
+        if (_editingInstitution is null) return;
+        await VaultState.DeleteInstitutionAsync(_editingInstitution.Id);
+        _editingInstitution = null;
+    }
+
+    private void OpenNewAccount(string? institutionId)
+    {
+        if (VaultState.Vault.Institutions.Count == 0)
+        {
+            OpenNewInstitution();
+            return;
+        }
+        _isNewAccount = true;
+        var defaultType = VaultState.Vault.AccountTypes.FirstOrDefault(t => !t.IsDebt)?.Id ?? nameof(AccountType.Brokerage);
+        _editingAccountTypeId = defaultType;
+        _editingAccount = new Account
+        {
+            InstitutionId = institutionId ?? VaultState.Vault.Institutions[0].Id,
+            Currency = VaultState.Vault.Settings.BaseCurrency,
+            Type = AccountType.Brokerage,
+            TypeId = defaultType
+        };
+    }
+
+    private void OpenNewDebt()
+    {
+        if (VaultState.Vault.Institutions.Count == 0)
+        {
+            OpenNewInstitution();
+            return;
+        }
+        _isNewAccount = true;
+        var debtType = VaultState.Vault.AccountTypes.FirstOrDefault(t => t.IsDebt)?.Id ?? nameof(AccountType.Debt);
+        _editingAccountTypeId = debtType;
+        _editingAccount = new Account
+        {
+            InstitutionId = VaultState.Vault.Institutions[0].Id,
+            Currency = VaultState.Vault.Settings.BaseCurrency,
+            Type = AccountType.Debt,
+            TypeId = debtType,
+            DebtCategory = "Hypothèque taux fixe"
+        };
+    }
+
+    private void OpenEditAccount(Account acc)
+    {
+        _isNewAccount = false;
+        _editingAccountTypeId = acc.EffectiveTypeId;
+        _editingAccount = new Account
+        {
+            Id = acc.Id, InstitutionId = acc.InstitutionId, Name = acc.Name,
+            AccountNumber = acc.AccountNumber, Type = acc.Type, TypeId = acc.TypeId, Currency = acc.Currency,
+            IsActive = acc.IsActive, Notes = acc.Notes,
+            DebtCategory = acc.DebtCategory, InterestRate = acc.InterestRate,
+            MaturityDate = acc.MaturityDate, MonthlyPayment = acc.MonthlyPayment,
+            EstimatedYieldPercent = acc.EstimatedYieldPercent
+        };
+    }
+
+    private async Task SaveAccount()
+    {
+        if (_editingAccount is null || string.IsNullOrWhiteSpace(_editingAccount.Name)) return;
+        _editingAccount.TypeId = _editingAccountTypeId;
+        var def = VaultState.Vault.AccountTypes.FirstOrDefault(t => t.Id == _editingAccountTypeId);
+        if (Enum.TryParse<AccountType>(_editingAccountTypeId, out var parsedEnum))
+            _editingAccount.Type = parsedEnum;
+        else
+            _editingAccount.Type = def?.IsDebt == true ? AccountType.Debt : AccountType.BankCash;
+
+        await VaultState.SaveAccountAsync(_editingAccount);
+        _editingAccount = null;
+    }
+
+    private async Task DeleteAccount()
+    {
+        if (_editingAccount is null) return;
+        await VaultState.DeleteAccountAsync(_editingAccount.Id);
+        _editingAccount = null;
+    }
+
+    private void OpenNewSnapshot(Account acc)
+    {
+        _snapshotAccount = acc;
+        _isEditingExistingSnapshot = false;
+        var prev = Analytics.GetLatestSnapshot(VaultState.Vault, acc.Id);
+        _editingSnapshot = new StatementSnapshot
+        {
+            AccountId = acc.Id,
+            Date = DateOnly.FromDateTime(DateTime.Today),
+            CashBalance = prev?.CashBalance ?? 0m,
+            Positions = prev?.Positions.Select(p => new Position
+            {
+                Symbol = p.Symbol, Isin = p.Isin, Name = p.Name, AssetClass = p.AssetClass,
+                Quantity = p.Quantity, UnitPrice = p.UnitPrice, Currency = p.Currency,
+                EstimatedYieldPercent = p.EstimatedYieldPercent
+            }).ToList() ?? new()
+        };
+    }
+
+    private void OpenEditSnapshot(Account acc, StatementSnapshot snap)
+    {
+        _snapshotAccount = acc;
+        _isEditingExistingSnapshot = true;
+        _editingSnapshot = new StatementSnapshot
+        {
+            Id = snap.Id,
+            AccountId = snap.AccountId,
+            Date = snap.Date,
+            CashBalance = snap.CashBalance,
+            NetCashFlow = snap.NetCashFlow,
+            SourceFileName = snap.SourceFileName,
+            Notes = snap.Notes,
+            Positions = snap.Positions.Select(p => new Position
+            {
+                Id = p.Id,
+                Symbol = p.Symbol,
+                Isin = p.Isin,
+                Name = p.Name,
+                AssetClass = p.AssetClass,
+                Quantity = p.Quantity,
+                UnitPrice = p.UnitPrice,
+                Currency = p.Currency,
+                AverageCost = p.AverageCost,
+                MarketValueOverride = p.MarketValueOverride,
+                EstimatedYieldPercent = p.EstimatedYieldPercent
+            }).ToList()
+        };
+    }
+
+    private void AddManualPosition()
+    {
+        _editingSnapshot?.Positions.Add(new Position
+        {
+            Currency = _snapshotAccount?.Currency ?? "CHF",
+            AssetClass = AssetClass.Equity
+        });
+    }
+
+    private async Task SaveSnapshot()
+    {
+        if (_editingSnapshot is null) return;
+        await VaultState.SaveSnapshotAsync(_editingSnapshot);
+        _expandedAccountId = _editingSnapshot.AccountId;
+        _editingSnapshot = null;
+        _snapshotAccount = null;
+    }
+}

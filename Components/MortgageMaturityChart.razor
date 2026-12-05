@@ -1,0 +1,181 @@
+@using System.Globalization
+
+@if (Tranches is null || Tranches.Count == 0)
+{
+    <div style="padding: 36px 12px; text-align: center; color: var(--text-muted); font-size: 13.5px;">
+        Ajoutez au moins une tranche hypothécaire pour afficher le graphique des montants et dates d'échéance.
+    </div>
+}
+else
+{
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:14px;">
+        <div class="segmented">
+            <button type="button" class="@(_viewMode == "bars" ? "active" : "")" @onclick='() => _viewMode = "bars"'>
+                📊 Par année d'échéance
+            </button>
+            <button type="button" class="@(_viewMode == "timeline" ? "active" : "")" @onclick='() => _viewMode = "timeline"'>
+                📅 Chronologie des tranches
+            </button>
+        </div>
+
+        @if (_selectedTranche is not null)
+        {
+            <div style="font-size:13px; background:var(--surface-2); padding:6px 12px; border-radius:10px; border:1px solid var(--border);">
+                <strong>@_selectedTranche.Name</strong> ·
+                @DisplayLabels.FormatMoney(_selectedTranche.AmountBase, BaseCurrency) ·
+                @(_selectedTranche.InterestRate.HasValue ? $"{_selectedTranche.InterestRate.Value.ToString("0.00", CultureInfo.InvariantCulture)}%" : "taux n/d") ·
+                éch. @(_selectedTranche.MaturityDate?.ToString("dd.MM.yyyy") ?? "sans échéance")
+            </div>
+        }
+    </div>
+
+    @if (_viewMode == "bars")
+    {
+        var groups = BuildYearGroups();
+        var maxYearTotal = Math.Max(1m, groups.Max(g => g.TotalAmount));
+        const double svgW = 760;
+        const double svgH = 260;
+        const double padL = 78;
+        const double padR = 20;
+        const double padT = 26;
+        const double padB = 42;
+        var chartW = svgW - padL - padR;
+        var chartH = svgH - padT - padB;
+        var slotW = chartW / Math.Max(1, groups.Count);
+        var barW = Math.Min(68, slotW * 0.58);
+
+        <svg viewBox="0 0 @svgW @svgH" style="width:100%; height:auto; display:block; overflow:visible;" role="img" aria-label="Graphique des échéances hypothécaires par année">
+            @for (int g = 0; g <= 3; g++)
+            {
+                var gy = padT + (chartH * g / 3.0);
+                var gVal = maxYearTotal * (decimal)(3 - g) / 3m;
+                <line x1="@padL" y1="@F(gy)" x2="@(svgW - padR)" y2="@F(gy)"
+                      stroke="var(--border)" stroke-width="1" stroke-dasharray="3 3" />
+                @((MarkupString)$"<text x=\"{padL - 8}\" y=\"{F(gy + 4)}\" text-anchor=\"end\" font-size=\"11\" fill=\"var(--text-muted)\">{DisplayLabels.FormatCompactMoney(gVal, BaseCurrency)}</text>")
+            }
+
+            @for (int i = 0; i < groups.Count; i++)
+            {
+                var grp = groups[i];
+                var centerX = padL + slotW * i + slotW / 2.0;
+                var x = centerX - barW / 2.0;
+                double currentY = padT + chartH;
+
+                @foreach (var tr in grp.Items)
+                {
+                    var segH = (double)(tr.AmountBase / maxYearTotal) * chartH;
+                    var segY = currentY - segH;
+                    var isSel = _selectedTranche?.Id == tr.Id;
+                    <g style="cursor:pointer;" @onclick="() => _selectedTranche = tr" @onmouseover="() => _selectedTranche = tr">
+                        <rect x="@F(x)" y="@F(segY)" width="@F(barW)" height="@F(Math.Max(3, segH - 1.5))"
+                              rx="6" fill="@tr.Color"
+                              opacity="@(isSel ? "1" : "0.86")"
+                              stroke="@(isSel ? "var(--text)" : "none")" stroke-width="1.5" />
+                        @if (segH >= 24)
+                        {
+                            @((MarkupString)$"<text x=\"{F(centerX)}\" y=\"{F(segY + segH / 2 + 4)}\" text-anchor=\"middle\" font-size=\"10.5\" font-weight=\"700\" fill=\"#ffffff\">{(tr.InterestRate.HasValue ? $"{tr.InterestRate.Value:0.00}%" : "")}</text>")
+                        }
+                    </g>
+                    currentY = segY;
+                }
+
+                @((MarkupString)$"<text x=\"{F(centerX)}\" y=\"{F(currentY - 7)}\" text-anchor=\"middle\" font-size=\"11\" font-weight=\"700\" fill=\"var(--text)\">{DisplayLabels.FormatCompactMoney(grp.TotalAmount, BaseCurrency)}</text>")
+                @((MarkupString)$"<text x=\"{F(centerX)}\" y=\"{F(svgH - 16)}\" text-anchor=\"middle\" font-size=\"11.5\" font-weight=\"600\" fill=\"var(--text)\">{grp.Label}</text>")
+                @if (grp.Items.Count > 1)
+                {
+                    @((MarkupString)$"<text x=\"{F(centerX)}\" y=\"{F(svgH - 3)}\" text-anchor=\"middle\" font-size=\"10\" fill=\"var(--text-muted)\">{grp.Items.Count} tranches</text>")
+                }
+            }
+        </svg>
+    }
+    else
+    {
+        var today = DateOnly.FromDateTime(DateTime.Today);
+        var dated = Tranches.Where(t => t.MaturityDate.HasValue).ToList();
+        var maxDate = dated.Count > 0
+            ? dated.Max(t => t.MaturityDate!.Value)
+            : today.AddYears(5);
+        if (maxDate <= today.AddMonths(6)) maxDate = today.AddYears(2);
+
+        var totalDays = Math.Max(1, maxDate.DayNumber - today.DayNumber);
+        var ordered = Tranches
+            .OrderBy(t => t.MaturityDate ?? DateOnly.MaxValue)
+            .ThenByDescending(t => t.AmountBase)
+            .ToList();
+
+        <div style="display:flex; flex-direction:column; gap:12px;">
+            @foreach (var tr in ordered)
+            {
+                var hasDate = tr.MaturityDate.HasValue;
+                var remDays = hasDate ? Math.Max(0, tr.MaturityDate!.Value.DayNumber - today.DayNumber) : totalDays;
+                var pctW = Math.Clamp((double)remDays / totalDays * 100.0, 6.0, 100.0);
+                var remYears = remDays / 365.25;
+                var remLabel = !hasDate
+                    ? "Sans échéance fixe"
+                    : remDays == 0
+                        ? "Échue"
+                        : remYears >= 1.0
+                            ? $"{remYears:0.1} ans ({tr.MaturityDate:dd.MM.yyyy})"
+                            : $"{Math.Max(1, (int)Math.Round(remDays / 30.4))} mois ({tr.MaturityDate:dd.MM.yyyy})";
+
+                <div style="background:var(--surface-2); border:1px solid var(--border); border-radius:12px; padding:11px 14px; cursor:pointer;"
+                     @onclick="() => _selectedTranche = tr">
+                    <div style="display:flex; justify-content:space-between; align-items:baseline; flex-wrap:wrap; gap:8px; margin-bottom:6px;">
+                        <div style="display:flex; align-items:center; gap:8px;">
+                            <span class="dot" style="background:@tr.Color;"></span>
+                            <strong>@tr.Name</strong>
+                            <span style="font-size:12px; color:var(--text-muted);">@tr.InstitutionName</span>
+                            @if (tr.InterestRate.HasValue)
+                            {
+                                <span class="badge badge-accent">@tr.InterestRate.Value.ToString("0.00", CultureInfo.InvariantCulture)%</span>
+                            }
+                        </div>
+                        <div style="font-variant-numeric:tabular-nums; font-size:13.5px;">
+                            <strong>@DisplayLabels.FormatMoney(tr.AmountBase, BaseCurrency)</strong>
+                            <span style="color:var(--text-muted); font-size:12px; margin-left:8px;">@remLabel</span>
+                        </div>
+                    </div>
+                    <div class="perf-bar-track" style="height:10px;">
+                        <div class="perf-bar-fill" style="width:@F(pctW)%; background:@tr.Color;"></div>
+                    </div>
+                </div>
+            }
+        </div>
+    }
+}
+
+@code {
+    public record MortgageTranchePoint(
+        string Id,
+        string Name,
+        string InstitutionName,
+        string Category,
+        decimal AmountBase,
+        decimal? InterestRate,
+        DateOnly? MaturityDate,
+        string Color
+    );
+
+    [Parameter] public List<MortgageTranchePoint> Tranches { get; set; } = new();
+    [Parameter] public string BaseCurrency { get; set; } = "CHF";
+
+    private string _viewMode = "bars";
+    private MortgageTranchePoint? _selectedTranche;
+
+    private sealed record YearGroup(string Label, int SortKey, decimal TotalAmount, List<MortgageTranchePoint> Items);
+
+    private List<YearGroup> BuildYearGroups()
+    {
+        return Tranches
+            .GroupBy(t => t.MaturityDate.HasValue ? t.MaturityDate.Value.Year : int.MaxValue)
+            .OrderBy(g => g.Key)
+            .Select(g => new YearGroup(
+                Label: g.Key == int.MaxValue ? "Sans éch." : g.Key.ToString(),
+                SortKey: g.Key,
+                TotalAmount: g.Sum(x => x.AmountBase),
+                Items: g.OrderBy(x => x.MaturityDate).ThenByDescending(x => x.AmountBase).ToList()))
+            .ToList();
+    }
+
+    private static string F(double v) => v.ToString("0.##", CultureInfo.InvariantCulture);
+}

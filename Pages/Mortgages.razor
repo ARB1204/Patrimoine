@@ -1,0 +1,561 @@
+@page "/hypotheques"
+@using System.Globalization
+@inject VaultStateService VaultState
+@inject PortfolioAnalyticsService Analytics
+@inject CurrencyService Currency
+
+<PageTitle>Hypothèques &amp; Échéances — Patrimoine</PageTitle>
+
+@{
+    var vault = VaultState.Vault;
+    var baseCurr = vault.Settings.BaseCurrency;
+    var debtAccounts = vault.Accounts.Where(a => a.IsActive && vault.IsDebtAccount(a)).ToList();
+
+    var tranches = BuildTranches(vault, debtAccounts, baseCurr);
+    var totalDebt = tranches.Sum(t => t.AmountBase);
+    var weightedRate = totalDebt > 0m
+        ? tranches.Where(t => t.InterestRate.HasValue).Sum(t => t.AmountBase * t.InterestRate!.Value) / totalDebt
+        : 0m;
+    var annualInterest = tranches.Sum(t => t.AnnualInterestBase);
+    var monthlyInterest = annualInterest / 12m;
+    var totalMonthlyPayment = tranches.Sum(t => t.MonthlyPaymentBase);
+
+    var realEstateTotal = vault.Accounts
+        .Where(a => a.IsActive && !vault.IsDebtAccount(a) && vault.GetAccountType(a).EffectiveAssetClass == AssetClass.RealEstate)
+        .Sum(a =>
+        {
+            var s = Analytics.GetLatestSnapshot(vault, a.Id);
+            return s is null ? 0m : Analytics.GetSnapshotValue(s, a, baseCurr, vault.ExchangeRates, signed: true, isDebtOverride: false);
+        });
+    var ltvPercent = realEstateTotal > 0m ? Math.Round((totalDebt / realEstateTotal) * 100m, 1) : (decimal?)null;
+
+    var today = DateOnly.FromDateTime(DateTime.Today);
+    var nextMaturity = tranches
+        .Where(t => t.MaturityDate.HasValue && t.MaturityDate.Value >= today)
+        .OrderBy(t => t.MaturityDate)
+        .FirstOrDefault();
+
+    var chartPoints = tranches.Select(t => new MortgageMaturityChart.MortgageTranchePoint(
+        t.Account.Id,
+        t.Account.Name,
+        t.InstitutionName,
+        t.Category,
+        t.AmountBase,
+        t.InterestRate,
+        t.MaturityDate,
+        t.Color
+    )).ToList();
+}
+
+<div class="page-header">
+    <div>
+        <h1 class="page-title">Hypothèques &amp; Échéances</h1>
+        <p class="page-subtitle">Modélisez vos tranches hypothécaires, taux, échéances et simulez vos renouvellements</p>
+    </div>
+    <div class="btn-row">
+        <button class="btn btn-primary" @onclick="OpenNewTranche">
+            🏠 + Ajouter une tranche
+        </button>
+    </div>
+</div>
+
+<div class="grid-kpi">
+    <div class="kpi-card hero">
+        <div class="kpi-label">Dette hypothécaire totale</div>
+        <div class="kpi-value">@DisplayLabels.FormatMoney(totalDebt, baseCurr)</div>
+        <div class="kpi-sub">
+            @tranches.Count tranche@(tranches.Count > 1 ? "s" : "")
+            @if (ltvPercent.HasValue)
+            {
+                <span> · Taux d'avance (LTV) @ltvPercent.Value.ToString("0.0", CultureInfo.InvariantCulture)%</span>
+            }
+        </div>
+    </div>
+
+    <div class="kpi-card">
+        <div class="kpi-label">Taux moyen pondéré</div>
+        <div class="kpi-value">@weightedRate.ToString("0.00", CultureInfo.InvariantCulture)%</div>
+        <div class="kpi-sub">Pondéré par le montant de chaque tranche</div>
+    </div>
+
+    <div class="kpi-card">
+        <div class="kpi-label">Charge d'intérêts annuelle</div>
+        <div class="kpi-value neg">@DisplayLabels.FormatMoney(annualInterest, baseCurr)</div>
+        <div class="kpi-sub">
+            ~@DisplayLabels.FormatMoney(monthlyInterest, baseCurr)/mois
+            @if (totalMonthlyPayment > 0m)
+            {
+                <span> · Mensualités : @DisplayLabels.FormatCompactMoney(totalMonthlyPayment, baseCurr)</span>
+            }
+        </div>
+    </div>
+
+    <div class="kpi-card">
+        <div class="kpi-label">Prochaine échéance</div>
+        <div class="kpi-value">
+            @(nextMaturity?.MaturityDate?.ToString("dd.MM.yyyy") ?? "Aucune")
+        </div>
+        <div class="kpi-sub">
+            @if (nextMaturity is not null)
+            {
+                <span>@nextMaturity.Account.Name · @DisplayLabels.FormatCompactMoney(nextMaturity.AmountBase, baseCurr)</span>
+            }
+            else
+            {
+                <span>Ajoutez une date d'échéance à vos tranches</span>
+            }
+        </div>
+    </div>
+</div>
+
+@* --- Graphique visuel des montants et dates d'échéance --- *@
+<div class="card" style="margin-bottom: 18px;">
+    <div class="card-title">
+        <span>Échéancier des tranches (montants &amp; dates d'échéance)</span>
+        <span class="badge badge-neutral">@DisplayLabels.FormatMoney(totalDebt, baseCurr)</span>
+    </div>
+    <MortgageMaturityChart Tranches="chartPoints" BaseCurrency="@baseCurr" />
+</div>
+
+@* --- Tableau des tranches modélisées --- *@
+<div class="card" style="margin-bottom: 18px;">
+    <div class="card-title">
+        <span>Détail des tranches hypothécaires</span>
+        <button class="btn btn-secondary btn-sm" @onclick="OpenNewTranche">+ Nouvelle tranche</button>
+    </div>
+
+    @if (tranches.Count == 0)
+    {
+        <div style="text-align:center; padding:32px 12px; color:var(--text-muted);">
+            <p style="margin-top:0;">Aucune tranche hypothécaire enregistrée pour le moment.</p>
+            <button class="btn btn-primary" @onclick="OpenNewTranche">Modéliser ma première tranche</button>
+        </div>
+    }
+    else
+    {
+        <div class="table-wrap">
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        <th>Tranche</th>
+                        <th>Catégorie</th>
+                        <th class="num">Montant (@baseCurr)</th>
+                        <th class="num">Part</th>
+                        <th class="num">Taux</th>
+                        <th>Échéance</th>
+                        <th class="num">Intérêts / an</th>
+                        <th class="num">Mensualité</th>
+                        <th class="num">Actions</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var tr in tranches)
+                    {
+                        var share = totalDebt > 0m ? (tr.AmountBase / totalDebt) * 100m : 0m;
+                        <tr>
+                            <td>
+                                <div style="display:flex; align-items:center; gap:8px;">
+                                    <span class="dot" style="background:@tr.Color;"></span>
+                                    <div>
+                                        <div style="font-weight:600;">@tr.Account.Name</div>
+                                        <div style="font-size:11.5px; color:var(--text-muted);">
+                                            @tr.InstitutionName
+                                            @if (tr.Account.Currency != baseCurr)
+                                            {
+                                                <span> · @DisplayLabels.FormatMoney(tr.AmountNative, tr.Account.Currency)</span>
+                                            }
+                                        </div>
+                                    </div>
+                                </div>
+                            </td>
+                            <td><span class="badge badge-neutral">@tr.Category</span></td>
+                            <td class="num" style="font-weight:700;">@DisplayLabels.FormatMoney(tr.AmountBase, baseCurr)</td>
+                            <td class="num" style="color:var(--text-muted);">@share.ToString("0.0", CultureInfo.InvariantCulture)%</td>
+                            <td class="num">
+                                <span class="badge badge-accent">
+                                    @(tr.InterestRate.HasValue ? $"{tr.InterestRate.Value.ToString("0.00", CultureInfo.InvariantCulture)}%" : "—")
+                                </span>
+                            </td>
+                            <td style="white-space:nowrap;">
+                                @(tr.MaturityDate?.ToString("dd.MM.yyyy") ?? "Sans échéance")
+                            </td>
+                            <td class="num neg" style="font-weight:600;">@DisplayLabels.FormatMoney(tr.AnnualInterestBase, baseCurr)</td>
+                            <td class="num">
+                                @(tr.Account.MonthlyPayment.HasValue ? DisplayLabels.FormatMoney(tr.Account.MonthlyPayment.Value, tr.Account.Currency) : "—")
+                            </td>
+                            <td class="num">
+                                <div class="btn-row" style="justify-content:flex-end;">
+                                    <button class="btn btn-secondary btn-sm" @onclick="() => OpenEditTranche(tr)">✎</button>
+                                    <button class="btn btn-danger btn-sm" @onclick="() => DeleteTranche(tr.Account.Id)">✕</button>
+                                </div>
+                            </td>
+                        </tr>
+                    }
+                    <tr style="background:var(--surface-2); font-weight:700;">
+                        <td colspan="2">Total consolidé</td>
+                        <td class="num">@DisplayLabels.FormatMoney(totalDebt, baseCurr)</td>
+                        <td class="num">100%</td>
+                        <td class="num">@weightedRate.ToString("0.00", CultureInfo.InvariantCulture)%</td>
+                        <td></td>
+                        <td class="num neg">@DisplayLabels.FormatMoney(annualInterest, baseCurr)</td>
+                        <td class="num">@DisplayLabels.FormatMoney(totalMonthlyPayment, baseCurr)</td>
+                        <td></td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+    }
+</div>
+
+@* --- Simulateur de renouvellement --- *@
+@if (tranches.Count > 0)
+{
+    var simTargets = _simScope == "all"
+        ? tranches
+        : tranches.Where(t => t.Account.Id == _simScope).ToList();
+    if (simTargets.Count == 0) simTargets = tranches;
+
+    var simAmount = simTargets.Sum(t => t.AmountBase);
+    var currentSimInterest = simTargets.Sum(t => t.AnnualInterestBase);
+    var projectedInterest = simAmount * (_simulatedRate / 100m);
+    var deltaYear = projectedInterest - currentSimInterest;
+    var deltaMonth = deltaYear / 12m;
+
+    <div class="card">
+        <div class="card-title">
+            <span>🧮 Simulateur de renouvellement de taux</span>
+            <span class="badge @(deltaYear <= 0m ? "badge-pos" : "badge-warn")">
+                Impact : @DisplayLabels.FormatMoney(deltaYear, baseCurr, showSign: true)/an
+            </span>
+        </div>
+
+        <div class="form-grid" style="margin-bottom:14px;">
+            <div class="field">
+                <label>Tranche(s) à simuler</label>
+                <select class="input" @bind="_simScope">
+                    <option value="all">Toutes les tranches (@DisplayLabels.FormatCompactMoney(totalDebt, baseCurr))</option>
+                    @foreach (var tr in tranches)
+                    {
+                        <option value="@tr.Account.Id">@tr.Account.Name (@DisplayLabels.FormatCompactMoney(tr.AmountBase, baseCurr) · @(tr.InterestRate?.ToString("0.00", CultureInfo.InvariantCulture) ?? "0")%)</option>
+                    }
+                </select>
+            </div>
+            <div class="field">
+                <label>Nouveau taux simulé (%) : <strong>@_simulatedRate.ToString("0.00", CultureInfo.InvariantCulture)%</strong></label>
+                <div style="display:flex; gap:10px; align-items:center;">
+                    <input type="range" min="0.25" max="6.00" step="0.05" @bind="_simulatedRate" @bind:event="oninput" style="flex:1;" />
+                    <input class="input num" type="number" step="0.05" @bind="_simulatedRate" style="width:88px;" />
+                </div>
+            </div>
+        </div>
+
+        <div class="grid-3" style="margin-bottom:0;">
+            <div style="background:var(--surface-2); padding:12px 14px; border-radius:12px;">
+                <div class="kpi-label">Intérêts actuels (sélection)</div>
+                <div style="font-size:17px; font-weight:700; margin-top:3px;">@DisplayLabels.FormatMoney(currentSimInterest, baseCurr)/an</div>
+                <div class="kpi-sub">@DisplayLabels.FormatMoney(currentSimInterest / 12m, baseCurr)/mois</div>
+            </div>
+            <div style="background:var(--surface-2); padding:12px 14px; border-radius:12px;">
+                <div class="kpi-label">Intérêts projetés à @_simulatedRate.ToString("0.00", CultureInfo.InvariantCulture)%</div>
+                <div style="font-size:17px; font-weight:700; margin-top:3px;">@DisplayLabels.FormatMoney(projectedInterest, baseCurr)/an</div>
+                <div class="kpi-sub">@DisplayLabels.FormatMoney(projectedInterest / 12m, baseCurr)/mois</div>
+            </div>
+            <div style="background:var(--surface-2); padding:12px 14px; border-radius:12px;">
+                <div class="kpi-label">Variation</div>
+                <div style="font-size:17px; font-weight:700; margin-top:3px;" class="@(deltaYear <= 0m ? "pos" : "neg")">
+                    @DisplayLabels.FormatMoney(deltaYear, baseCurr, showSign: true)/an
+                </div>
+                <div class="kpi-sub">@DisplayLabels.FormatMoney(deltaMonth, baseCurr, showSign: true)/mois</div>
+            </div>
+        </div>
+    </div>
+}
+
+@* --- Modal Ajouter / Modifier une Tranche Hypothécaire --- *@
+@if (_editingForm is not null)
+{
+    <div class="modal-backdrop" @onclick="() => _editingForm = null">
+        <div class="modal-card" @onclick:stopPropagation="true">
+            <h3 style="margin-top:0;">@(_editingForm.IsNew ? "Nouvelle tranche hypothécaire" : "Modifier la tranche hypothécaire")</h3>
+
+            <div class="form-grid">
+                <div class="field">
+                    <label>Établissement prêteur</label>
+                    <select class="input" @bind="_editingForm.InstitutionId">
+                        @foreach (var inst in vault.Institutions)
+                        {
+                            <option value="@inst.Id">@inst.Name</option>
+                        }
+                        <option value="__NEW__">+ Nouvel établissement…</option>
+                    </select>
+                </div>
+
+                @if (_editingForm.InstitutionId == "__NEW__")
+                {
+                    <div class="field">
+                        <label>Nom de la banque / prêteur</label>
+                        <input class="input" @bind="_editingForm.NewInstitutionName" placeholder="Ex: UBS, BCV, Raiffeisen" />
+                    </div>
+                }
+
+                <div class="field">
+                    <label>Nom de la tranche</label>
+                    <input class="input" @bind="_editingForm.Name" placeholder="Ex: Tranche 1 Fixe 10 ans" />
+                </div>
+
+                <div class="field">
+                    <label>Catégorie</label>
+                    <select class="input" @bind="_editingForm.Category">
+                        <option value="Hypothèque taux fixe">Hypothèque taux fixe</option>
+                        <option value="Hypothèque SARON">Hypothèque SARON</option>
+                        <option value="Hypothèque variable">Hypothèque variable</option>
+                        <option value="Prêt 2e rang">Prêt 2e rang</option>
+                        <option value="Crédit privé">Crédit privé</option>
+                        <option value="Autre dette">Autre dette</option>
+                    </select>
+                </div>
+
+                <div class="field">
+                    <label>Devise</label>
+                    <select class="input" @bind="_editingForm.Currency">
+                        @foreach (var r in vault.ExchangeRates)
+                        {
+                            <option value="@r.Currency">@r.Currency</option>
+                        }
+                    </select>
+                </div>
+
+                <div class="field">
+                    <label>Montant de la tranche (@_editingForm.Currency)</label>
+                    <input class="input" type="number" step="100" @bind="_editingForm.Amount" placeholder="Ex: 320000" />
+                </div>
+
+                <div class="field">
+                    <label>Taux d'intérêt annuel (%)</label>
+                    <input class="input" type="number" step="0.01" @bind="_editingForm.InterestRate" placeholder="Ex: 1.65" />
+                </div>
+
+                <div class="field">
+                    <label>Date d'échéance</label>
+                    <input class="input" type="date" @bind="_editingForm.MaturityDate" />
+                </div>
+
+                <div class="field">
+                    <label>Mensualité / Amortissement (@_editingForm.Currency)</label>
+                    <input class="input" type="number" step="10" @bind="_editingForm.MonthlyPayment" placeholder="Optionnel" />
+                </div>
+
+                <div class="field">
+                    <label>Référence / N° contrat</label>
+                    <input class="input" @bind="_editingForm.AccountNumber" placeholder="Optionnel" />
+                </div>
+            </div>
+
+            <div class="btn-row" style="justify-content:flex-end; margin-top:18px;">
+                <button class="btn btn-secondary" @onclick="() => _editingForm = null">Annuler</button>
+                <button class="btn btn-primary" @onclick="SaveTranche">Enregistrer la tranche</button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private static readonly string[] TranchePalette =
+    [
+        "#007AFF", "#5856D6", "#FF9500", "#30B0C7", "#AF52DE", "#FF2D55", "#34C759", "#FF3B30"
+    ];
+
+    private sealed record TrancheVm(
+        Account Account,
+        string InstitutionName,
+        string Category,
+        decimal AmountNative,
+        decimal AmountBase,
+        decimal? InterestRate,
+        DateOnly? MaturityDate,
+        decimal AnnualInterestBase,
+        decimal MonthlyPaymentBase,
+        string Color
+    );
+
+    private sealed class TrancheEditForm
+    {
+        public bool IsNew { get; set; }
+        public string AccountId { get; set; } = string.Empty;
+        public string InstitutionId { get; set; } = string.Empty;
+        public string NewInstitutionName { get; set; } = string.Empty;
+        public string Name { get; set; } = string.Empty;
+        public string Category { get; set; } = "Hypothèque taux fixe";
+        public string Currency { get; set; } = "CHF";
+        public string AccountNumber { get; set; } = string.Empty;
+        public decimal Amount { get; set; }
+        public decimal? InterestRate { get; set; }
+        public DateOnly? MaturityDate { get; set; }
+        public decimal? MonthlyPayment { get; set; }
+    }
+
+    private TrancheEditForm? _editingForm;
+    private string _simScope = "all";
+    private decimal _simulatedRate = 2.00m;
+
+    private List<TrancheVm> BuildTranches(PatrimoineVault vault, List<Account> debtAccounts, string baseCurr)
+    {
+        var instMap = vault.Institutions.ToDictionary(i => i.Id, i => i.Name);
+        var list = new List<TrancheVm>();
+
+        for (int i = 0; i < debtAccounts.Count; i++)
+        {
+            var acc = debtAccounts[i];
+            var snap = Analytics.GetLatestSnapshot(vault, acc.Id);
+            var amtNative = snap is null ? 0m : Math.Abs(Analytics.GetSnapshotValue(snap, acc, acc.Currency, vault.ExchangeRates, signed: false, isDebtOverride: true));
+            var amtBase = snap is null ? 0m : Math.Abs(Analytics.GetSnapshotValue(snap, acc, baseCurr, vault.ExchangeRates, signed: false, isDebtOverride: true));
+            var annualInt = acc.InterestRate is > 0m ? amtBase * (acc.InterestRate.Value / 100m) : 0m;
+            var monthlyPayBase = acc.MonthlyPayment is > 0m
+                ? Currency.Convert(acc.MonthlyPayment.Value, acc.Currency, baseCurr, vault.ExchangeRates)
+                : 0m;
+
+            list.Add(new TrancheVm(
+                Account: acc,
+                InstitutionName: instMap.GetValueOrDefault(acc.InstitutionId, "Autre"),
+                Category: string.IsNullOrWhiteSpace(acc.DebtCategory) ? vault.GetAccountType(acc).Name : acc.DebtCategory,
+                AmountNative: amtNative,
+                AmountBase: amtBase,
+                InterestRate: acc.InterestRate,
+                MaturityDate: acc.MaturityDate,
+                AnnualInterestBase: annualInt,
+                MonthlyPaymentBase: monthlyPayBase,
+                Color: TranchePalette[i % TranchePalette.Length]
+            ));
+        }
+
+        return list.OrderBy(t => t.MaturityDate ?? DateOnly.MaxValue).ThenByDescending(t => t.AmountBase).ToList();
+    }
+
+    private void OpenNewTranche()
+    {
+        var vault = VaultState.Vault;
+        _editingForm = new TrancheEditForm
+        {
+            IsNew = true,
+            InstitutionId = vault.Institutions.FirstOrDefault()?.Id ?? "__NEW__",
+            Currency = vault.Settings.BaseCurrency,
+            Category = "Hypothèque taux fixe",
+            InterestRate = 1.75m,
+            MaturityDate = DateOnly.FromDateTime(DateTime.Today.AddYears(5))
+        };
+    }
+
+    private void OpenEditTranche(TrancheVm tr)
+    {
+        _editingForm = new TrancheEditForm
+        {
+            IsNew = false,
+            AccountId = tr.Account.Id,
+            InstitutionId = tr.Account.InstitutionId,
+            Name = tr.Account.Name,
+            Category = string.IsNullOrWhiteSpace(tr.Account.DebtCategory) ? "Hypothèque taux fixe" : tr.Account.DebtCategory,
+            Currency = tr.Account.Currency,
+            AccountNumber = tr.Account.AccountNumber,
+            Amount = tr.AmountNative,
+            InterestRate = tr.InterestRate,
+            MaturityDate = tr.MaturityDate,
+            MonthlyPayment = tr.Account.MonthlyPayment
+        };
+    }
+
+    private async Task SaveTranche()
+    {
+        if (_editingForm is null || string.IsNullOrWhiteSpace(_editingForm.Name)) return;
+
+        var instId = _editingForm.InstitutionId;
+        if (instId == "__NEW__")
+        {
+            var newInst = new Institution
+            {
+                Name = string.IsNullOrWhiteSpace(_editingForm.NewInstitutionName) ? "Banque Hypothécaire" : _editingForm.NewInstitutionName.Trim(),
+                Country = "CH",
+                Color = "#FF3B30"
+            };
+            await VaultState.SaveInstitutionAsync(newInst);
+            instId = newInst.Id;
+        }
+
+        var debtTypeId = VaultState.Vault.AccountTypes.FirstOrDefault(t => t.IsDebt)?.Id ?? nameof(AccountType.Debt);
+
+        Account account;
+        if (_editingForm.IsNew)
+        {
+            account = new Account
+            {
+                InstitutionId = instId,
+                Name = _editingForm.Name.Trim(),
+                AccountNumber = _editingForm.AccountNumber.Trim(),
+                Type = AccountType.Debt,
+                TypeId = debtTypeId,
+                Currency = _editingForm.Currency,
+                DebtCategory = _editingForm.Category,
+                InterestRate = _editingForm.InterestRate,
+                MaturityDate = _editingForm.MaturityDate,
+                MonthlyPayment = _editingForm.MonthlyPayment,
+                IsActive = true
+            };
+        }
+        else
+        {
+            var existing = VaultState.Vault.Accounts.FirstOrDefault(a => a.Id == _editingForm.AccountId);
+            if (existing is null) return;
+            account = existing;
+            account.InstitutionId = instId;
+            account.Name = _editingForm.Name.Trim();
+            account.AccountNumber = _editingForm.AccountNumber.Trim();
+            account.Currency = _editingForm.Currency;
+            account.DebtCategory = _editingForm.Category;
+            account.InterestRate = _editingForm.InterestRate;
+            account.MaturityDate = _editingForm.MaturityDate;
+            account.MonthlyPayment = _editingForm.MonthlyPayment;
+        }
+
+        await VaultState.SaveAccountAsync(account);
+
+        // Save or update latest snapshot with the tranche amount
+        var absAmount = Math.Abs(_editingForm.Amount);
+        var today = DateOnly.FromDateTime(DateTime.Today);
+        var latest = Analytics.GetLatestSnapshot(VaultState.Vault, account.Id);
+
+        if (latest is null)
+        {
+            await VaultState.SaveSnapshotAsync(new StatementSnapshot
+            {
+                AccountId = account.Id,
+                Date = today,
+                CashBalance = absAmount,
+                Notes = "Modélisation hypothèque"
+            });
+        }
+        else if (Math.Abs(latest.CashBalance) != absAmount)
+        {
+            if (latest.Date == today)
+            {
+                latest.CashBalance = absAmount;
+                await VaultState.SaveSnapshotAsync(latest);
+            }
+            else
+            {
+                await VaultState.SaveSnapshotAsync(new StatementSnapshot
+                {
+                    AccountId = account.Id,
+                    Date = today,
+                    CashBalance = absAmount,
+                    Notes = "Mise à jour montant tranche"
+                });
+            }
+        }
+
+        _editingForm = null;
+    }
+
+    private async Task DeleteTranche(string accountId)
+    {
+        await VaultState.DeleteAccountAsync(accountId);
+    }
+}

@@ -1,0 +1,503 @@
+@page "/impots-geneve"
+@inject VaultStateService VaultState
+@inject GenevaTaxService TaxService
+@inject PortfolioAnalyticsService Analytics
+@inject CurrencyService Currency
+
+<div class="page-header">
+    <div>
+        <h1>Simulateur Impôts Genève</h1>
+        <p class="subtitle">Revenu &amp; Fortune · Barèmes officiels ICC (LIPP) + IFD (LIFD) · Bouclier fiscal genevois (Art. 60 LIPP)</p>
+    </div>
+    <div style="display:flex; gap:10px; flex-wrap:wrap;">
+        <button class="btn btn-secondary" @onclick="RefreshRatesAsync" disabled="@_isRefreshing">
+            @(_isRefreshing ? "⏳ Actualisation…" : "↻ Charger derniers taux (GE / IFD)")
+        </button>
+        <button class="btn btn-primary" @onclick="SaveAsync">
+            💾 Enregistrer
+        </button>
+    </div>
+</div>
+
+@if (!string.IsNullOrWhiteSpace(_statusMessage))
+{
+    <div class="card" style="margin-bottom:16px; border-left:4px solid @(_statusIsError ? "var(--danger)" : "var(--success)"); padding:12px 16px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:12px;">
+            <span style="font-size:13px;">@_statusMessage</span>
+            <button class="btn btn-secondary btn-sm" @onclick="() => _statusMessage = null">✕</button>
+        </div>
+    </div>
+}
+
+@{
+    var r = TaxService.Calculate(_sim);
+    var totalIccBefore = r.TotalIccIncomeTax + r.TotalIccWealthTaxBeforeShield;
+    var shieldRatioPct = r.ShieldReferenceIncome > 0m ? Math.Round((totalIccBefore / r.ShieldReferenceIncome) * 100m, 1) : 0m;
+    var shieldTriggered = _sim.EnableFiscalShield && r.FiscalShieldReduction > 0m;
+}
+
+<!-- 4 KPI cards -->
+<div class="kpi-grid" style="margin-bottom:20px;">
+    <div class="kpi-card">
+        <div class="kpi-label">Total impôts annuels (ICC + IFD)</div>
+        <div class="kpi-value" style="color:var(--danger);">@DisplayLabels.FormatMoney(r.TotalTaxFinal, "CHF")</div>
+        <div class="kpi-sub">
+            @DisplayLabels.FormatMoney(Math.Round(r.TotalTaxFinal / 12m, 0), "CHF") / mois · @r.EffectiveGlobalRateOnIncome.ToString("0.0")% du revenu brut
+        </div>
+    </div>
+    <div class="kpi-card">
+        <div class="kpi-label">Impôt sur le revenu (ICC + IFD)</div>
+        <div class="kpi-value">@DisplayLabels.FormatMoney(r.TotalIccIncomeTax + r.FederalIncomeTaxIfd, "CHF")</div>
+        <div class="kpi-sub">
+            ICC : @DisplayLabels.FormatMoney(r.TotalIccIncomeTax, "CHF") · IFD : @DisplayLabels.FormatMoney(r.FederalIncomeTaxIfd, "CHF")
+        </div>
+    </div>
+    <div class="kpi-card">
+        <div class="kpi-label">Impôt sur la fortune (ICC net)</div>
+        <div class="kpi-value" style="color:@(shieldTriggered ? "var(--success)" : "var(--text)");">
+            @DisplayLabels.FormatMoney(r.TotalIccWealthTaxAfterShield, "CHF")
+        </div>
+        <div class="kpi-sub">
+            @if (shieldTriggered)
+            {
+                <span>Avant bouclier : @DisplayLabels.FormatMoney(r.TotalIccWealthTaxBeforeShield, "CHF")</span>
+            }
+            else
+            {
+                <span>Fortune imposable : @DisplayLabels.FormatMoney(r.TaxableWealth, "CHF")</span>
+            }
+        </div>
+    </div>
+    <div class="kpi-card" style="border-color:@(shieldTriggered ? "var(--success)" : "var(--border)");">
+        <div class="kpi-label">Bouclier fiscal (Art. 60 LIPP)</div>
+        @if (!_sim.EnableFiscalShield)
+        {
+            <div class="kpi-value" style="color:var(--text-muted);">Désactivé</div>
+            <div class="kpi-sub">Activez l'option ci-dessous pour modéliser</div>
+        }
+        else if (shieldTriggered)
+        {
+            <div class="kpi-value" style="color:var(--success);">-@DisplayLabels.FormatMoney(r.FiscalShieldReduction, "CHF")</div>
+            <div class="kpi-sub">Plafond @_sim.FiscalShieldCapPercent.ToString("0.#")% déclenché (ICC initial @shieldRatioPct.ToString("0.0")%)</div>
+        }
+        else
+        {
+            <div class="kpi-value" style="color:var(--text-muted);">0 CHF</div>
+            <div class="kpi-sub">Non déclenché (ICC @shieldRatioPct.ToString("0.0")% &le; @_sim.FiscalShieldCapPercent.ToString("0.#")%)</div>
+        }
+    </div>
+</div>
+
+<!-- Visual Breakdown Bar -->
+@if (r.TotalTaxFinal > 0m || r.FiscalShieldReduction > 0m)
+{
+    var totalBeforeShield = r.TotalTaxFinal + r.FiscalShieldReduction;
+    var cantonalTotal = r.CantonalIncomeTax + r.CantonalWealthTaxBeforeShield + r.SupplementaryWealthTax;
+    var communalTotal = r.CommunalIncomeTax + r.CommunalWealthTaxBeforeShield;
+    // Pro-rata wealth shield reduction display: show net cantonal + communal + IFD + saved shield
+    var iccNetTotal = r.TotalIccFinal;
+    var iccBeforeRatio = (r.TotalIccIncomeTax + r.TotalIccWealthTaxBeforeShield) > 0m
+        ? iccNetTotal / (r.TotalIccIncomeTax + r.TotalIccWealthTaxBeforeShield)
+        : 1m;
+    var cantNet = cantonalTotal * iccBeforeRatio;
+    var commNet = communalTotal * iccBeforeRatio;
+    var cantPct = totalBeforeShield > 0m ? (cantNet / totalBeforeShield) * 100m : 0m;
+    var commPct = totalBeforeShield > 0m ? (commNet / totalBeforeShield) * 100m : 0m;
+    var ifdPct = totalBeforeShield > 0m ? (r.FederalIncomeTaxIfd / totalBeforeShield) * 100m : 0m;
+    var shieldPct = totalBeforeShield > 0m ? (r.FiscalShieldReduction / totalBeforeShield) * 100m : 0m;
+
+    <div class="card" style="margin-bottom:20px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; flex-wrap:wrap; gap:8px;">
+            <strong style="font-size:14px;">Répartition de la charge fiscale (@_sim.Municipality · @_sim.TaxYear)</strong>
+            <span style="font-size:12px; color:var(--text-muted);">@_sim.RatesSourceNote</span>
+        </div>
+        <div style="display:flex; height:18px; border-radius:9px; overflow:hidden; background:var(--surface-2); margin-bottom:10px;">
+            @if (cantPct > 0m)
+            {
+                <div style="width:@cantPct.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)%; background:#3b82f6;" title="Cantonal (GE)"></div>
+            }
+            @if (commPct > 0m)
+            {
+                <div style="width:@commPct.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)%; background:#8b5cf6;" title="Communal (@_sim.Municipality)"></div>
+            }
+            @if (ifdPct > 0m)
+            {
+                <div style="width:@ifdPct.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)%; background:#f59e0b;" title="Fédéral (IFD)"></div>
+            }
+            @if (shieldPct > 0m)
+            {
+                <div style="width:@shieldPct.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)%; background:#10b981;" title="Économie bouclier fiscal"></div>
+            }
+        </div>
+        <div style="display:flex; gap:18px; flex-wrap:wrap; font-size:12px; color:var(--text-muted);">
+            <span><span style="display:inline-block; width:10px; height:10px; border-radius:3px; background:#3b82f6; margin-right:5px;"></span>Cantonal (GE) : <strong style="color:var(--text);">@DisplayLabels.FormatMoney(Math.Round(cantNet, 0), "CHF")</strong></span>
+            <span><span style="display:inline-block; width:10px; height:10px; border-radius:3px; background:#8b5cf6; margin-right:5px;"></span>Communal (@_sim.Municipality) : <strong style="color:var(--text);">@DisplayLabels.FormatMoney(Math.Round(commNet, 0), "CHF")</strong></span>
+            <span><span style="display:inline-block; width:10px; height:10px; border-radius:3px; background:#f59e0b; margin-right:5px;"></span>Fédéral (IFD) : <strong style="color:var(--text);">@DisplayLabels.FormatMoney(r.FederalIncomeTaxIfd, "CHF")</strong></span>
+            @if (r.FiscalShieldReduction > 0m)
+            {
+                <span><span style="display:inline-block; width:10px; height:10px; border-radius:3px; background:#10b981; margin-right:5px;"></span>Économie bouclier fiscal : <strong style="color:var(--success);">-@DisplayLabels.FormatMoney(r.FiscalShieldReduction, "CHF")</strong></span>
+            }
+        </div>
+    </div>
+}
+
+<!-- Inputs Grid (2 columns) -->
+<div class="grid-2" style="margin-bottom:20px;">
+    <!-- Column 1: Municipality, Rates & Household -->
+    <div class="card">
+        <div class="card-header" style="margin-bottom:14px;">
+            <h3 style="margin:0;">🏛️ Commune, Taux &amp; Situation</h3>
+        </div>
+
+        <div class="form-grid">
+            <div class="form-group">
+                <label>Commune genevoise</label>
+                <select class="form-control" value="@_sim.Municipality" @onchange="OnMunicipalityChanged">
+                    @foreach (var m in GenevaTaxService.OfficialMunicipalities2026)
+                    {
+                        <option value="@m.Name">@m.Name (@m.Centimes.ToString("0.#") centimes)</option>
+                    }
+                </select>
+            </div>
+            <div class="form-group">
+                <label>Année fiscale</label>
+                <input type="number" class="form-control" min="2024" max="2030" @bind="_sim.TaxYear" @bind:event="oninput" />
+            </div>
+        </div>
+
+        <div class="form-grid" style="margin-top:12px;">
+            <div class="form-group">
+                <label>Centimes communaux (%)</label>
+                <input type="number" step="0.5" min="0" max="100" class="form-control" @bind="_sim.CommunalCentimes" @bind:event="oninput" />
+            </div>
+            <div class="form-group">
+                <label>Centimes cantonaux (%)</label>
+                <input type="number" step="0.5" min="0" max="100" class="form-control" @bind="_sim.CantonalCentimes" @bind:event="oninput" />
+            </div>
+            <div class="form-group">
+                <label>Aide à domicile (%)</label>
+                <input type="number" step="0.1" min="0" max="10" class="form-control" @bind="_sim.HomeCareCentimes" @bind:event="oninput" />
+            </div>
+        </div>
+
+        <div class="form-grid" style="margin-top:12px;">
+            <div class="form-group">
+                <label>État civil (barème)</label>
+                <select class="form-control" value="@(_sim.IsMarried ? "married" : "single")" @onchange='e => _sim.IsMarried = e.Value?.ToString() == "married"'>
+                    <option value="married">Marié(e) / Partenariat (splitting 2.0)</option>
+                    <option value="single">Célibataire / Divorcé(e)</option>
+                </select>
+            </div>
+            <div class="form-group">
+                <label>Enfants à charge</label>
+                <input type="number" min="0" max="10" class="form-control" @bind="_sim.ChildrenCount" @bind:event="oninput" />
+            </div>
+        </div>
+
+        <div style="margin-top:14px; padding:10px 12px; background:var(--surface-2); border-radius:8px; font-size:12px; color:var(--text-muted);">
+            <strong>Multiplicateur total ICC :</strong>
+            @((1m + (_sim.CantonalCentimes + _sim.HomeCareCentimes + _sim.CommunalCentimes) / 100m).ToString("0.000"))× l'impôt de base
+            (100% + @_sim.CantonalCentimes.ToString("0.#")% cantonal + @_sim.HomeCareCentimes.ToString("0.#")% aide dom. + @_sim.CommunalCentimes.ToString("0.#")% communal).
+            L'IFD suit le barème progressif fédéral LIFD Art. 36 (plafonné à 11.5%).
+        </div>
+    </div>
+
+    <!-- Column 2: Income, Wealth & Fiscal Shield -->
+    <div class="card">
+        <div class="card-header" style="margin-bottom:14px;">
+            <h3 style="margin:0;">💰 Revenus, Fortune &amp; Bouclier fiscal</h3>
+        </div>
+
+        <div class="form-grid">
+            <div class="form-group">
+                <label>Salaires / Rentes (CHF/an)</label>
+                <input type="number" step="1000" min="0" class="form-control" @bind="_sim.SalaryOrPensionIncome" @bind:event="oninput" />
+            </div>
+            <div class="form-group">
+                <label style="display:flex; justify-content:space-between; align-items:center;">
+                    <span>Rendement fortune (CHF/an)</span>
+                    <button type="button" class="btn btn-secondary btn-sm" style="padding:2px 7px; font-size:11px;" @onclick="ImportPassiveIncome" title="Importer les revenus passifs estimés du portefeuille">
+                        ↻ Revenus passifs
+                    </button>
+                </label>
+                <input type="number" step="1000" min="0" class="form-control" @bind="_sim.WealthYieldIncome" @bind:event="oninput" />
+            </div>
+        </div>
+
+        <div class="form-grid" style="margin-top:12px;">
+            <div class="form-group">
+                <label>Autres revenus imposables (CHF)</label>
+                <input type="number" step="1000" min="0" class="form-control" @bind="_sim.OtherTaxableIncome" @bind:event="oninput" />
+            </div>
+            <div class="form-group">
+                <label style="display:flex; justify-content:space-between; align-items:center;">
+                    <span>Déductions (intérêts, frais, 3a…)</span>
+                    <button type="button" class="btn btn-secondary btn-sm" style="padding:2px 7px; font-size:11px;" @onclick="ImportMortgageInterest" title="Importer les intérêts hypothécaires annuels">
+                        ↻ Intérêts hypo.
+                    </button>
+                </label>
+                <input type="number" step="1000" min="0" class="form-control" @bind="_sim.Deductions" @bind:event="oninput" />
+            </div>
+        </div>
+
+        <div class="form-group" style="margin-top:12px;">
+            <label style="display:flex; justify-content:space-between; align-items:center;">
+                <span>Fortune nette imposable (CHF, hors LPP/3a)</span>
+                <button type="button" class="btn btn-secondary btn-sm" style="padding:2px 8px; font-size:11px;" @onclick="ImportTaxableWealth" title="Importer votre fortune nette actuelle (hors prévoyance LPP/3a exonérée)">
+                    ↻ Fortune actuelle
+                </button>
+            </label>
+            <input type="number" step="10000" min="0" class="form-control" @bind="_sim.NetTaxableWealth" @bind:event="oninput" />
+        </div>
+
+        <div style="margin-top:14px; padding-top:12px; border-top:1px solid var(--border);">
+            <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-weight:600; margin-bottom:10px;">
+                <input type="checkbox" @bind="_sim.EnableFiscalShield" />
+                <span>Activer le Bouclier fiscal genevois (LIPP Art. 60)</span>
+            </label>
+
+            @if (_sim.EnableFiscalShield)
+            {
+                <div class="form-grid">
+                    <div class="form-group">
+                        <label>Plafond ICC (% du revenu de réf.)</label>
+                        <input type="number" step="1" min="20" max="100" class="form-control" @bind="_sim.FiscalShieldCapPercent" @bind:event="oninput" />
+                    </div>
+                    <div class="form-group">
+                        <label>Rendement min. fortune (%)</label>
+                        <input type="number" step="0.1" min="0" max="5" class="form-control" @bind="_sim.MinimumWealthYieldPercent" @bind:event="oninput" />
+                    </div>
+                </div>
+                <div style="font-size:11px; color:var(--text-muted); margin-top:6px;">
+                    Art. 60 LIPP : l'ICC (revenu + fortune) ne peut excéder @_sim.FiscalShieldCapPercent.ToString("0.#")% du revenu net imposable, sous réserve d'un rendement net minimal de @_sim.MinimumWealthYieldPercent.ToString("0.#")% sur la fortune nette. L'IFD est exclu du bouclier ; la réduction s'impute uniquement sur l'impôt sur la fortune.
+                </div>
+            }
+        </div>
+    </div>
+</div>
+
+<!-- Detailed Breakdown Table -->
+<div class="card">
+    <div class="card-header" style="margin-bottom:12px;">
+        <h3 style="margin:0;">📊 Détail du calcul fiscal (@_sim.Municipality · @_sim.TaxYear)</h3>
+    </div>
+
+    <div class="table-wrap">
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th>Poste</th>
+                    <th>Base / Règle</th>
+                    <th style="text-align:right;">Montant (CHF)</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr style="background:var(--surface-2);">
+                    <td colspan="3"><strong>1. Impôt sur le revenu (ICC + IFD)</strong></td>
+                </tr>
+                <tr>
+                    <td>Revenu brut total</td>
+                    <td style="color:var(--text-muted); font-size:12px;">Salaires/Rentes + Rendement fortune + Autres</td>
+                    <td style="text-align:right;">@DisplayLabels.FormatMoney(r.GrossIncome, "CHF")</td>
+                </tr>
+                <tr>
+                    <td>Revenu imposable ICC / IFD</td>
+                    <td style="color:var(--text-muted); font-size:12px;">Après déductions (@DisplayLabels.FormatMoney(_sim.Deductions, "CHF")) et charges de famille (@_sim.ChildrenCount enf.)</td>
+                    <td style="text-align:right;">@DisplayLabels.FormatMoney(r.TaxableIncomeIcc, "CHF") / @DisplayLabels.FormatMoney(r.TaxableIncomeIfd, "CHF")</td>
+                </tr>
+                <tr>
+                    <td>Impôt cantonal sur le revenu (GE)</td>
+                    <td style="color:var(--text-muted); font-size:12px;">LIPP Art. 41 @(_sim.IsMarried ? "(splitting 2.0)" : "") × (1 + @_sim.CantonalCentimes.ToString("0.#")% + @_sim.HomeCareCentimes.ToString("0.#")%)</td>
+                    <td style="text-align:right;">@DisplayLabels.FormatMoney(r.CantonalIncomeTax, "CHF")</td>
+                </tr>
+                <tr>
+                    <td>Impôt communal sur le revenu (@_sim.Municipality)</td>
+                    <td style="color:var(--text-muted); font-size:12px;">@_sim.CommunalCentimes.ToString("0.#") centimes additionnels</td>
+                    <td style="text-align:right;">@DisplayLabels.FormatMoney(r.CommunalIncomeTax, "CHF")</td>
+                </tr>
+                <tr>
+                    <td>Impôt fédéral direct (IFD)</td>
+                    <td style="color:var(--text-muted); font-size:12px;">LIFD Art. 36 @(_sim.IsMarried ? "(barème marié)" : "(barème célibataire)") · exclu du bouclier</td>
+                    <td style="text-align:right;">@DisplayLabels.FormatMoney(r.FederalIncomeTaxIfd, "CHF")</td>
+                </tr>
+
+                <tr style="background:var(--surface-2);">
+                    <td colspan="3"><strong>2. Impôt sur la fortune (ICC uniquement)</strong></td>
+                </tr>
+                <tr>
+                    <td>Fortune nette imposable</td>
+                    <td style="color:var(--text-muted); font-size:12px;">Après déduction sociale LIPP Art. 58 (@(_sim.IsMarried ? "177'596" : "88'798") CHF + 44'399/enf.)</td>
+                    <td style="text-align:right;">@DisplayLabels.FormatMoney(r.TaxableWealth, "CHF")</td>
+                </tr>
+                <tr>
+                    <td>Impôt cantonal sur la fortune</td>
+                    <td style="color:var(--text-muted); font-size:12px;">LIPP Art. 59 al. 1 × (1 + @_sim.CantonalCentimes.ToString("0.#")% + @_sim.HomeCareCentimes.ToString("0.#")%)</td>
+                    <td style="text-align:right;">@DisplayLabels.FormatMoney(r.CantonalWealthTaxBeforeShield, "CHF")</td>
+                </tr>
+                <tr>
+                    <td>Impôt communal sur la fortune (@_sim.Municipality)</td>
+                    <td style="color:var(--text-muted); font-size:12px;">@_sim.CommunalCentimes.ToString("0.#") centimes additionnels</td>
+                    <td style="text-align:right;">@DisplayLabels.FormatMoney(r.CommunalWealthTaxBeforeShield, "CHF")</td>
+                </tr>
+                <tr>
+                    <td>Impôt supplémentaire sur la fortune</td>
+                    <td style="color:var(--text-muted); font-size:12px;">LIPP Art. 59 al. 2 (sans centimes additionnels)</td>
+                    <td style="text-align:right;">@DisplayLabels.FormatMoney(r.SupplementaryWealthTax, "CHF")</td>
+                </tr>
+                <tr>
+                    <td><strong>Sous-total Impôt fortune avant bouclier</strong></td>
+                    <td></td>
+                    <td style="text-align:right;"><strong>@DisplayLabels.FormatMoney(r.TotalIccWealthTaxBeforeShield, "CHF")</strong></td>
+                </tr>
+
+                @if (_sim.EnableFiscalShield)
+                {
+                    <tr style="background:var(--surface-2);">
+                        <td colspan="3"><strong>3. Bouclier fiscal genevois (LIPP Art. 60)</strong></td>
+                    </tr>
+                    <tr>
+                        <td>Revenu de référence bouclier</td>
+                        <td style="color:var(--text-muted); font-size:12px;">Revenu imposable ICC + complément éventuel au rendement min. @_sim.MinimumWealthYieldPercent.ToString("0.#")% sur la fortune nette</td>
+                        <td style="text-align:right;">@DisplayLabels.FormatMoney(r.ShieldReferenceIncome, "CHF")</td>
+                    </tr>
+                    <tr>
+                        <td>Plafond ICC (@_sim.FiscalShieldCapPercent.ToString("0.#")%)</td>
+                        <td style="color:var(--text-muted); font-size:12px;">ICC avant bouclier : @DisplayLabels.FormatMoney(totalIccBefore, "CHF")</td>
+                        <td style="text-align:right;">@DisplayLabels.FormatMoney(r.ShieldIccCeiling, "CHF")</td>
+                    </tr>
+                    <tr>
+                        <td><strong>Réduction Bouclier fiscal (imputée sur l'impôt fortune)</strong></td>
+                        <td style="color:var(--text-muted); font-size:12px;">@(r.FiscalShieldReduction > 0m ? "Plafond atteint — réduction appliquée" : "Non déclenché")</td>
+                        <td style="text-align:right; color:@(r.FiscalShieldReduction > 0m ? "var(--success)" : "var(--text-muted)");">
+                            <strong>@(r.FiscalShieldReduction > 0m ? "-" : "")@DisplayLabels.FormatMoney(r.FiscalShieldReduction, "CHF")</strong>
+                        </td>
+                    </tr>
+                }
+
+                <tr style="border-top:2px solid var(--border); background:var(--surface-2);">
+                    <td><strong>TOTAL IMPÔTS NETS (ICC + IFD)</strong></td>
+                    <td style="color:var(--text-muted); font-size:12px;">
+                        ICC net : @DisplayLabels.FormatMoney(r.TotalIccFinal, "CHF") · IFD : @DisplayLabels.FormatMoney(r.FederalIncomeTaxIfd, "CHF")
+                    </td>
+                    <td style="text-align:right; font-size:16px; color:var(--danger);">
+                        <strong>@DisplayLabels.FormatMoney(r.TotalTaxFinal, "CHF")</strong>
+                    </td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
+</div>
+
+@code {
+    private GenevaTaxSimulation _sim = new();
+    private bool _isRefreshing;
+    private string? _statusMessage;
+    private bool _statusIsError;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await VaultState.EnsureLoadedAsync();
+        _sim = VaultState.Vault.GenevaTax ?? new GenevaTaxSimulation();
+    }
+
+    private void OnMunicipalityChanged(ChangeEventArgs e)
+    {
+        var name = e.Value?.ToString();
+        if (string.IsNullOrWhiteSpace(name)) return;
+        _sim.Municipality = name;
+        var found = GenevaTaxService.OfficialMunicipalities2026.FirstOrDefault(m => m.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+        if (!string.IsNullOrEmpty(found.Name))
+        {
+            _sim.CommunalCentimes = found.Centimes;
+            _sim.RatesSourceNote = $"Barèmes officiels Genève 2025/2026 ({found.Name} : {found.Centimes:0.#} centimes)";
+        }
+    }
+
+    private async Task RefreshRatesAsync()
+    {
+        _isRefreshing = true;
+        _statusMessage = null;
+        _statusIsError = false;
+        StateHasChanged();
+
+        try
+        {
+            var (ok, msg) = await TaxService.RefreshLatestRatesAsync(_sim, VaultState.Vault.Settings);
+            _statusIsError = !ok;
+            _statusMessage = msg;
+            VaultState.Vault.GenevaTax = _sim;
+            await VaultState.PersistAsync();
+        }
+        catch (Exception ex)
+        {
+            _statusIsError = true;
+            _statusMessage = $"Erreur lors du chargement des taux : {ex.Message}";
+        }
+        finally
+        {
+            _isRefreshing = false;
+        }
+    }
+
+    private async Task SaveAsync()
+    {
+        VaultState.Vault.GenevaTax = _sim;
+        await VaultState.PersistAsync();
+        _statusIsError = false;
+        _statusMessage = "Simulation fiscale enregistrée dans votre coffre.";
+    }
+
+    private void ImportTaxableWealth()
+    {
+        var vault = VaultState.Vault;
+        decimal netTaxableChf = 0m;
+
+        foreach (var account in vault.Accounts.Where(a => a.IsActive))
+        {
+            // Exclude 2nd & 3rd pillar pension accounts (exempt from wealth tax in Switzerland)
+            var typeDef = vault.GetAccountType(account);
+            var typeName = typeDef.Name ?? string.Empty;
+            if (account.Type == AccountType.Pillar3a
+                || typeName.Contains("LPP", StringComparison.OrdinalIgnoreCase)
+                || typeName.Contains("pilier", StringComparison.OrdinalIgnoreCase)
+                || typeName.Contains("prévoyance", StringComparison.OrdinalIgnoreCase)
+                || account.Name.Contains("Publica", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            var snap = Analytics.GetLatestSnapshot(vault, account.Id);
+            if (snap is null) continue;
+
+            netTaxableChf += Analytics.GetSnapshotValue(
+                snap,
+                account,
+                "CHF",
+                vault.ExchangeRates,
+                signed: true,
+                isDebtOverride: vault.IsDebtAccount(account));
+        }
+
+        _sim.NetTaxableWealth = Math.Max(0m, Math.Round(netTaxableChf, 0));
+        _statusIsError = false;
+        _statusMessage = $"Fortune nette imposable importée (hors prévoyance LPP/3a exonérée) : {DisplayLabels.FormatMoney(_sim.NetTaxableWealth, "CHF")}.";
+    }
+
+    private void ImportPassiveIncome()
+    {
+        var vault = VaultState.Vault;
+        var summary = Analytics.GetPassiveIncomeSummary(vault);
+        var chf = Currency.Convert(summary.AnnualIncomeBase, vault.Settings.BaseCurrency, "CHF", vault.ExchangeRates);
+        _sim.WealthYieldIncome = Math.Max(0m, Math.Round(chf, 0));
+        _statusIsError = false;
+        _statusMessage = $"Revenus passifs estimés importés : {DisplayLabels.FormatMoney(_sim.WealthYieldIncome, "CHF")}/an.";
+    }
+
+    private void ImportMortgageInterest()
+    {
+        var vault = VaultState.Vault;
+        var debt = Analytics.GetDebtSummary(vault);
+        var chf = Currency.Convert(debt.EstimatedAnnualInterestBase, vault.Settings.BaseCurrency, "CHF", vault.ExchangeRates);
+        _sim.Deductions = Math.Max(0m, Math.Round(chf, 0));
+        _statusIsError = false;
+        _statusMessage = $"Intérêts hypothécaires annuels importés dans les déductions : {DisplayLabels.FormatMoney(_sim.Deductions, "CHF")}/an.";
+    }
+}

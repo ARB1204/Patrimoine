@@ -1,0 +1,241 @@
+@page "/performance"
+@inject VaultStateService VaultState
+@inject PortfolioAnalyticsService Analytics
+
+<PageTitle>Performance annuelle — Patrimoine</PageTitle>
+
+@{
+    var vault = VaultState.Vault;
+    var baseCurr = vault.Settings.BaseCurrency;
+    var years = Analytics.GetAvailableYears(vault);
+    if (!years.Contains(_selectedYear))
+        _selectedYear = years[0];
+
+    var totalPerf = Analytics.GetPortfolioAnnualPerformance(vault, _selectedYear);
+    var instRows = Analytics.GetInstitutionAnnualPerformance(vault, _selectedYear);
+    var accRows = Analytics.GetAccountAnnualPerformance(vault, _selectedYear);
+    var maxAbsPct = Math.Max(5m, instRows.Concat(accRows).Select(r => Math.Abs(r.ReturnPercent)).DefaultIfEmpty(10m).Max());
+}
+
+<div class="page-header">
+    <div>
+        <h1 class="page-title">Performance annuelle</h1>
+        <p class="page-subtitle">Rendement pondéré (Modified Dietz) par établissement et par compte en @baseCurr</p>
+    </div>
+    <div class="segmented">
+        @foreach (var y in years)
+        {
+            var year = y;
+            <button class="@(_selectedYear == year ? "active" : "")" @onclick="() => _selectedYear = year">
+                @year
+            </button>
+        }
+    </div>
+</div>
+
+<div class="grid-kpi">
+    <div class="kpi-card hero">
+        <div class="kpi-label">Performance globale @_selectedYear</div>
+        <div class="kpi-value">@DisplayLabels.FormatPercent(totalPerf.ReturnPercent)</div>
+        <div class="kpi-sub">Gain net : @DisplayLabels.FormatMoney(totalPerf.GainLossBase, baseCurr, showSign: true)</div>
+    </div>
+    <div class="kpi-card">
+        <div class="kpi-label">Valeur début @_selectedYear</div>
+        <div class="kpi-value">@DisplayLabels.FormatMoney(totalPerf.StartValueBase, baseCurr)</div>
+        <div class="kpi-sub">Base consolidée</div>
+    </div>
+    <div class="kpi-card">
+        <div class="kpi-label">Apports / Retraits nets</div>
+        <div class="kpi-value">@DisplayLabels.FormatMoney(totalPerf.NetFlowsBase, baseCurr, showSign: true)</div>
+        <div class="kpi-sub">Neutralisés dans le calcul</div>
+    </div>
+    <div class="kpi-card">
+        <div class="kpi-label">Valeur fin @_selectedYear</div>
+        <div class="kpi-value">@DisplayLabels.FormatMoney(totalPerf.EndValueBase, baseCurr)</div>
+        <div class="kpi-sub">Au @(totalPerf.EndDate?.ToString("dd.MM.yyyy") ?? "—")</div>
+    </div>
+</div>
+
+<div class="card" style="margin-bottom: 18px;">
+    <div class="card-title">
+        <span>Performance @_selectedYear par établissement</span>
+        <span class="badge badge-neutral">@instRows.Count établissements</span>
+    </div>
+
+    @if (instRows.Count == 0)
+    {
+        <div style="color:var(--text-muted); font-size:13.5px;">Aucune donnée pour @_selectedYear.</div>
+    }
+    else
+    {
+        <div class="table-wrap">
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        <th>Établissement</th>
+                        <th class="num">Début @_selectedYear</th>
+                        <th class="num">Apports nets</th>
+                        <th class="num">Fin @_selectedYear</th>
+                        <th class="num">Gain / Perte</th>
+                        <th class="num" style="min-width:150px;">Rendement</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var row in instRows)
+                    {
+                        var barW = Math.Min(100m, Math.Abs(row.ReturnPercent) / maxAbsPct * 100m);
+                        <tr>
+                            <td>
+                                <div style="display:flex; align-items:center; gap:9px;">
+                                    <span class="dot" style="background:@row.Color;"></span>
+                                    <div>
+                                        <div style="font-weight:600;">@row.Name</div>
+                                        <div style="font-size:11.5px; color:var(--text-muted);">@row.Subtitle</div>
+                                    </div>
+                                </div>
+                            </td>
+                            <td class="num">@DisplayLabels.FormatMoney(row.StartValueBase, baseCurr)</td>
+                            <td class="num">@DisplayLabels.FormatMoney(row.NetFlowsBase, baseCurr, showSign: true)</td>
+                            <td class="num" style="font-weight:600;">@DisplayLabels.FormatMoney(row.EndValueBase, baseCurr)</td>
+                            <td class="num @(row.GainLossBase >= 0 ? "pos" : "neg")" style="font-weight:600;">
+                                @DisplayLabels.FormatMoney(row.GainLossBase, baseCurr, showSign: true)
+                            </td>
+                            <td class="num">
+                                <span class="badge @(row.ReturnPercent >= 0 ? "badge-pos" : "badge-neg")">
+                                    @DisplayLabels.FormatPercent(row.ReturnPercent)
+                                </span>
+                                <div class="perf-bar-track">
+                                    <div class="perf-bar-fill" style="width:@barW.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture)%; background:@(row.ReturnPercent >= 0 ? "var(--green)" : "var(--red)");"></div>
+                                </div>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+</div>
+
+<div class="card" style="margin-bottom: 18px;">
+    <div class="card-title">
+        <span>Performance @_selectedYear par compte</span>
+        <span class="badge badge-neutral">@accRows.Count comptes</span>
+    </div>
+
+    @if (accRows.Count == 0)
+    {
+        <div style="color:var(--text-muted); font-size:13.5px;">Aucune donnée pour @_selectedYear.</div>
+    }
+    else
+    {
+        <div class="table-wrap">
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        <th>Compte</th>
+                        <th>Devise</th>
+                        <th class="num">Début (@baseCurr)</th>
+                        <th class="num">Fin (@baseCurr)</th>
+                        <th class="num">Gain (@baseCurr)</th>
+                        <th class="num">Perf. (@baseCurr)</th>
+                        <th class="num">Perf. native</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var row in accRows)
+                    {
+                        <tr>
+                            <td>
+                                <div style="display:flex; align-items:center; gap:9px;">
+                                    <span class="dot" style="background:@row.Color;"></span>
+                                    <div>
+                                        <div style="font-weight:600;">@row.Name</div>
+                                        <div style="font-size:11.5px; color:var(--text-muted);">@row.Subtitle</div>
+                                    </div>
+                                </div>
+                            </td>
+                            <td><span class="badge badge-neutral">@row.NativeCurrency</span></td>
+                            <td class="num">@DisplayLabels.FormatMoney(row.StartValueBase, baseCurr)</td>
+                            <td class="num" style="font-weight:600;">@DisplayLabels.FormatMoney(row.EndValueBase, baseCurr)</td>
+                            <td class="num @(row.GainLossBase >= 0 ? "pos" : "neg")" style="font-weight:600;">
+                                @DisplayLabels.FormatMoney(row.GainLossBase, baseCurr, showSign: true)
+                            </td>
+                            <td class="num">
+                                <span class="badge @(row.ReturnPercent >= 0 ? "badge-pos" : "badge-neg")">
+                                    @DisplayLabels.FormatPercent(row.ReturnPercent)
+                                </span>
+                            </td>
+                            <td class="num" style="color:var(--text-muted);">
+                                @(row.ReturnPercentNative.HasValue ? DisplayLabels.FormatPercent(row.ReturnPercentNative.Value) : "—")
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+</div>
+
+@if (years.Count > 1)
+{
+    var orderedYears = years.OrderBy(y => y).ToList();
+    <div class="card">
+        <div class="card-title">Matrice historique par établissement</div>
+        <div class="table-wrap">
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        <th>Établissement</th>
+                        @foreach (var y in orderedYears)
+                        {
+                            <th class="num">@y</th>
+                        }
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var inst in vault.Institutions)
+                    {
+                        <tr>
+                            <td>
+                                <div style="display:flex; align-items:center; gap:8px;">
+                                    <span class="dot" style="background:@inst.Color;"></span>
+                                    <strong>@inst.Name</strong>
+                                </div>
+                            </td>
+                            @foreach (var y in orderedYears)
+                            {
+                                var r = Analytics.GetInstitutionAnnualPerformance(vault, y).FirstOrDefault(x => x.Id == inst.Id);
+                                <td class="num">
+                                    @if (r is null || (r.StartValueBase == 0m && r.EndValueBase == 0m))
+                                    {
+                                        <span style="color:var(--text-muted);">—</span>
+                                    }
+                                    else
+                                    {
+                                        <span class="@(r.ReturnPercent >= 0 ? "pos" : "neg")" style="font-weight:600;">
+                                            @DisplayLabels.FormatPercent(r.ReturnPercent)
+                                        </span>
+                                    }
+                                </td>
+                            }
+                        </tr>
+                    }
+                    <tr style="background:var(--surface-2); font-weight:700;">
+                        <td>Total consolidé</td>
+                        @foreach (var y in orderedYears)
+                        {
+                            var tot = Analytics.GetPortfolioAnnualPerformance(vault, y);
+                            <td class="num @(tot.ReturnPercent >= 0 ? "pos" : "neg")">
+                                @DisplayLabels.FormatPercent(tot.ReturnPercent)
+                            </td>
+                        }
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+}
+
+@code {
+    private int _selectedYear = DateTime.Today.Year;
+}
