@@ -286,37 +286,59 @@ public class SecurityPriceService
             }
         }
 
-        // 2. ISIN securities (Google Gemini with Google Search Grounding)
+        // 2. ISIN securities: Finnhub direct market API first (if key configured), then Gemini Search fallback for unresolved ISINs
         var isinRows = rows.Where(r => r.Kind == TrackedAssetKind.Isin).ToList();
         if (isinRows.Count > 0)
         {
-            if (!string.IsNullOrWhiteSpace(settings.AiApiKey) && settings.AiProvider == "Gemini")
+            var unresolved = new List<IsinPriceRow>(isinRows);
+
+            if (!string.IsNullOrWhiteSpace(settings.FinnhubApiKey))
             {
                 try
                 {
-                    var (isinUpdated, _) = await FetchViaGeminiSearchAsync(isinRows, settings);
-                    totalUpdated += isinUpdated;
+                    var (fhUpdated, remaining) = await FetchViaFinnhubAsync(isinRows, settings.FinnhubApiKey.Trim());
+                    totalUpdated += fhUpdated;
+                    unresolved = remaining;
                 }
                 catch (Exception ex)
                 {
-                    foreach (var r in isinRows)
+                    notes.Add($"Finnhub indisponible ({ex.Message})");
+                }
+            }
+
+            if (unresolved.Count > 0)
+            {
+                if (!string.IsNullOrWhiteSpace(settings.AiApiKey) && settings.AiProvider == "Gemini")
+                {
+                    try
+                    {
+                        var (isinUpdated, _) = await FetchViaGeminiSearchAsync(unresolved, settings);
+                        totalUpdated += isinUpdated;
+                    }
+                    catch (Exception ex)
+                    {
+                        foreach (var r in unresolved)
+                        {
+                            r.NewPrice = r.PreviousPrice;
+                            r.Updated = false;
+                            r.Status = "Cours précédent conservé";
+                        }
+                        notes.Add($"ISIN Gemini indisponible ({ex.Message})");
+                    }
+                }
+                else
+                {
+                    foreach (var r in unresolved)
                     {
                         r.NewPrice = r.PreviousPrice;
                         r.Updated = false;
-                        r.Status = "Cours précédent conservé";
+                        r.Status = string.IsNullOrWhiteSpace(settings.FinnhubApiKey)
+                            ? "Clé Finnhub ou Gemini requise"
+                            : "Non couvert Finnhub (précédent conservé)";
                     }
-                    notes.Add($"ISIN Gemini indisponible ({ex.Message})");
+                    if (string.IsNullOrWhiteSpace(settings.FinnhubApiKey))
+                        notes.Add("Configurez une clé Finnhub ou Gemini pour les titres ISIN");
                 }
-            }
-            else
-            {
-                foreach (var r in isinRows)
-                {
-                    r.NewPrice = r.PreviousPrice;
-                    r.Updated = false;
-                    r.Status = "Clé Gemini requise (ou saisie manuelle)";
-                }
-                notes.Add("Configurez votre clé Gemini pour les titres ISIN");
             }
         }
 
@@ -436,6 +458,143 @@ public class SecurityPriceService
         catch { /* fallback to CoinGecko PAXG */ }
 
         return map;
+    }
+
+    /// <summary>
+    /// Fetches stock/ETF quotes via Finnhub (direct CORS-friendly API).
+    /// Resolves ISIN -> symbol via /api/v1/search (or uses position Symbol), then calls /api/v1/quote.
+    /// Returns updated count and the list of rows that Finnhub could not quote (so Gemini can handle them).
+    /// </summary>
+    private async Task<(int UpdatedCount, List<IsinPriceRow> Unresolved)> FetchViaFinnhubAsync(
+        List<IsinPriceRow> rows,
+        string apiKey)
+    {
+        int updatedCount = 0;
+        var unresolved = new List<IsinPriceRow>();
+
+        foreach (var r in rows)
+        {
+            var candidates = new List<string>();
+
+            // 1. Try resolving ISIN via Finnhub symbol search
+            if (!string.IsNullOrWhiteSpace(r.Isin))
+            {
+                var foundSym = await SearchFinnhubSymbolAsync(r.Isin, r.Currency, apiKey);
+                if (!string.IsNullOrWhiteSpace(foundSym))
+                    candidates.Add(foundSym);
+            }
+
+            // 2. Also try the position's existing Symbol if different
+            var rawSym = r.Symbol?.Trim().ToUpperInvariant();
+            if (!string.IsNullOrWhiteSpace(rawSym) && !candidates.Contains(rawSym, StringComparer.OrdinalIgnoreCase))
+                candidates.Add(rawSym);
+
+            decimal quote = 0m;
+            string matchedSymbol = string.Empty;
+
+            foreach (var sym in candidates)
+            {
+                quote = await FetchFinnhubQuoteAsync(sym, apiKey);
+                if (quote > 0m)
+                {
+                    matchedSymbol = sym;
+                    break;
+                }
+            }
+
+            if (quote > 0m)
+            {
+                r.NewPrice = Math.Round(quote, 4);
+                r.Updated = r.NewPrice != r.PreviousPrice;
+                r.Status = r.Updated ? $"Finnhub ({matchedSymbol}) ✓" : $"Finnhub ({matchedSymbol}) inchangé";
+                if (r.Updated) updatedCount++;
+            }
+            else
+            {
+                unresolved.Add(r);
+            }
+        }
+
+        return (updatedCount, unresolved);
+    }
+
+    private async Task<string?> SearchFinnhubSymbolAsync(string query, string expectedCurrency, string apiKey)
+    {
+        try
+        {
+            var url = $"https://finnhub.io/api/v1/search?q={Uri.EscapeDataString(query)}&token={Uri.EscapeDataString(apiKey)}";
+            using var resp = await _http.GetAsync(url);
+            if (!resp.IsSuccessStatusCode) return null;
+
+            var body = await resp.Content.ReadAsStringAsync();
+            using var doc = JsonDocument.Parse(body);
+            if (!doc.RootElement.TryGetProperty("result", out var results) || results.ValueKind != JsonValueKind.Array)
+                return null;
+
+            var symbols = new List<string>();
+            foreach (var item in results.EnumerateArray())
+            {
+                if (item.TryGetProperty("symbol", out var sEl))
+                {
+                    var s = sEl.GetString()?.Trim();
+                    if (!string.IsNullOrWhiteSpace(s)) symbols.Add(s);
+                }
+            }
+
+            if (symbols.Count == 0) return null;
+
+            // Prefer exchange suffix matching expected currency (e.g., USD -> no dot, CHF -> .SW, EUR -> .PA/.DE/.AS, GBP -> .L)
+            var curr = CurrencyService.Normalize(expectedCurrency);
+            var preferred = curr switch
+            {
+                "USD" => symbols.FirstOrDefault(s => !s.Contains('.')),
+                "CHF" => symbols.FirstOrDefault(s => s.EndsWith(".SW", StringComparison.OrdinalIgnoreCase)),
+                "EUR" => symbols.FirstOrDefault(s => s.EndsWith(".PA", StringComparison.OrdinalIgnoreCase)
+                                                  || s.EndsWith(".DE", StringComparison.OrdinalIgnoreCase)
+                                                  || s.EndsWith(".AS", StringComparison.OrdinalIgnoreCase)
+                                                  || s.EndsWith(".MI", StringComparison.OrdinalIgnoreCase)),
+                "GBP" => symbols.FirstOrDefault(s => s.EndsWith(".L", StringComparison.OrdinalIgnoreCase)),
+                _ => null
+            };
+
+            return preferred ?? symbols.FirstOrDefault(s => !s.Contains('.')) ?? symbols[0];
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private async Task<decimal> FetchFinnhubQuoteAsync(string symbol, string apiKey)
+    {
+        try
+        {
+            var url = $"https://finnhub.io/api/v1/quote?symbol={Uri.EscapeDataString(symbol)}&token={Uri.EscapeDataString(apiKey)}";
+            using var resp = await _http.GetAsync(url);
+            if (!resp.IsSuccessStatusCode) return 0m;
+
+            var body = await resp.Content.ReadAsStringAsync();
+            using var doc = JsonDocument.Parse(body);
+
+            // 'c' = current price, 'pc' = previous close
+            if (doc.RootElement.TryGetProperty("c", out var cEl)
+                && cEl.ValueKind == JsonValueKind.Number
+                && cEl.TryGetDecimal(out var cVal)
+                && cVal > 0m)
+            {
+                return cVal;
+            }
+            if (doc.RootElement.TryGetProperty("pc", out var pcEl)
+                && pcEl.ValueKind == JsonValueKind.Number
+                && pcEl.TryGetDecimal(out var pcVal)
+                && pcVal > 0m)
+            {
+                return pcVal;
+            }
+        }
+        catch { }
+
+        return 0m;
     }
 
     private async Task<(int UpdatedCount, string SummaryMessage)> FetchViaGeminiSearchAsync(

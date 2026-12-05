@@ -217,7 +217,12 @@
 
         <div class="field" style="margin-top:12px;">
             <label>Clé API (@_settings.AiProvider) — stockée uniquement sur cet appareil</label>
-            <input class="input" type="password" @bind="_settings.AiApiKey" placeholder="Collez votre clé API ici" />
+            <input class="input" type="password" @bind="_settings.AiApiKey" placeholder="Collez votre clé API IA ici" />
+        </div>
+
+        <div class="field" style="margin-top:12px;">
+            <label>Clé API Finnhub (optionnelle — cours boursiers directs, gratuit sur finnhub.io)</label>
+            <input class="input" type="password" @bind="_settings.FinnhubApiKey" placeholder="Collez votre clé API Finnhub (repli auto sur Gemini)" />
         </div>
 
         <div class="btn-row" style="margin-top:16px;">
@@ -313,7 +318,7 @@
     </div>
 
     <p style="font-size:13px; color:var(--text-muted); margin-top:0;">
-        Met à jour en un clic les <strong>taux de change BCE</strong>, le <strong>Bitcoin (BTC/XBT)</strong>, l'<strong>Or physique (lingots 1 kg / oz)</strong> et les <strong>titres ISIN</strong> (via Gemini Search si votre clé API est configurée).
+        Met à jour en un clic les <strong>taux de change BCE</strong>, le <strong>Bitcoin (BTC/XBT)</strong>, l'<strong>Or physique (lingots 1 kg / oz)</strong> et les <strong>titres ISIN</strong> (via <strong>Finnhub</strong> en priorité si une clé est configurée, avec repli automatique sur <strong>Gemini Search</strong>).
         <strong>Si un cours n'est pas trouvé, son prix précédent est conservé inchangé.</strong>
     </p>
 
@@ -501,6 +506,7 @@
             AiProvider = s.AiProvider,
             AiApiKey = s.AiApiKey,
             AiModel = s.AiModel,
+            FinnhubApiKey = s.FinnhubApiKey,
             Theme = s.Theme,
             LastSyncAt = s.LastSyncAt,
             LastSyncFileName = s.LastSyncFileName,

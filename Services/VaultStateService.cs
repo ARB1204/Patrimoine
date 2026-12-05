@@ -374,6 +374,10 @@ public class VaultStateService
             imported.Settings.AiProvider = Vault.Settings.AiProvider;
             imported.Settings.AiModel = Vault.Settings.AiModel;
         }
+        if (keepCurrentApiKey && string.IsNullOrWhiteSpace(imported.Settings.FinnhubApiKey))
+        {
+            imported.Settings.FinnhubApiKey = Vault.Settings.FinnhubApiKey;
+        }
         imported.Settings.LastSyncAt = DateTimeOffset.UtcNow;
         Vault = imported;
         if (Vault.ExchangeRates.Count == 0)

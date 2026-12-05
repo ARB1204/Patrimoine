@@ -126,6 +126,7 @@ public class AppSettings
     public string AiProvider { get; set; } = "Gemini"; // Gemini, OpenAI, None
     public string AiApiKey { get; set; } = string.Empty;
     public string AiModel { get; set; } = "gemini-3.5-flash-lite";
+    public string FinnhubApiKey { get; set; } = string.Empty;
     public string Theme { get; set; } = "auto"; // auto, light, dark
     public DateTimeOffset? LastSyncAt { get; set; }
     public string LastSyncFileName { get; set; } = string.Empty;
