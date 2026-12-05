@@ -52,6 +52,7 @@ public class VaultStateService
                     Vault.Inheritance ??= new InheritanceSimulation();
                     Vault.ReportConfig ??= new PdfReportConfig();
                     Vault.GenevaTax ??= new GenevaTaxSimulation();
+                    Vault.Settings.InstrumentPriceSources ??= new(StringComparer.OrdinalIgnoreCase);
                     if (Vault.Settings.AiModel == "gemini-2.5-flash")
                         Vault.Settings.AiModel = "gemini-3.5-flash-lite";
                 }
@@ -378,6 +379,11 @@ public class VaultStateService
         {
             imported.Settings.FinnhubApiKey = Vault.Settings.FinnhubApiKey;
         }
+        if (keepCurrentApiKey && string.IsNullOrWhiteSpace(imported.Settings.TwelveDataApiKey))
+        {
+            imported.Settings.TwelveDataApiKey = Vault.Settings.TwelveDataApiKey;
+        }
+        imported.Settings.InstrumentPriceSources ??= new(StringComparer.OrdinalIgnoreCase);
         imported.Settings.LastSyncAt = DateTimeOffset.UtcNow;
         Vault = imported;
         if (Vault.ExchangeRates.Count == 0)

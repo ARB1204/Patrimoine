@@ -26,6 +26,7 @@ public class IsinPriceRow
     public decimal PreviousPrice { get; set; }
     public decimal NewPrice { get; set; }
     public DateOnly LastDate { get; set; }
+    public string Source { get; set; } = "Gemini"; // Gemini (default for ISIN), Finnhub, TwelveData, Spot (default for BTC/Gold)
     public string Status { get; set; } = "En attente";
     public bool Updated { get; set; }
 }
@@ -74,6 +75,13 @@ public class SecurityPriceService
 
                 if (!map.TryGetValue(key, out var existing) || snap.Date >= existing.LastDate)
                 {
+                    var defaultSource = kind == TrackedAssetKind.Isin ? "Gemini" : "Spot";
+                    var savedSource = vault.Settings.InstrumentPriceSources is not null
+                        && vault.Settings.InstrumentPriceSources.TryGetValue(key, out var src)
+                        && !string.IsNullOrWhiteSpace(src)
+                            ? src
+                            : defaultSource;
+
                     map[key] = new IsinPriceRow
                     {
                         Key = key,
@@ -87,6 +95,7 @@ public class SecurityPriceService
                         PreviousPrice = pos.UnitPrice,
                         NewPrice = pos.UnitPrice,
                         LastDate = snap.Date,
+                        Source = savedSource,
                         Status = "Cours actuel",
                         Updated = false
                     };
@@ -222,15 +231,23 @@ public class SecurityPriceService
         int totalUpdated = 0;
         var notes = new List<string>();
 
-        // 1. Bitcoin & Gold (FREE, CORS-friendly public spot APIs — no API key required)
-        var btcRows = rows.Where(r => r.Kind == TrackedAssetKind.Bitcoin).ToList();
-        var goldRows = rows.Where(r => r.Kind == TrackedAssetKind.Gold).ToList();
+        // Group instruments by their selected per-instrument source (default: Gemini for ISIN, Spot for BTC/Gold)
+        var spotRows = rows.Where(r => r.Source.Equals("Spot", StringComparison.OrdinalIgnoreCase)).ToList();
+        var finnhubRows = rows.Where(r => r.Source.Equals("Finnhub", StringComparison.OrdinalIgnoreCase)).ToList();
+        var twelveRows = rows.Where(r => r.Source.Equals("TwelveData", StringComparison.OrdinalIgnoreCase)).ToList();
+        var geminiRows = rows.Where(r => r.Source.Equals("Gemini", StringComparison.OrdinalIgnoreCase)
+            || (!r.Source.Equals("Spot", StringComparison.OrdinalIgnoreCase)
+                && !r.Source.Equals("Finnhub", StringComparison.OrdinalIgnoreCase)
+                && !r.Source.Equals("TwelveData", StringComparison.OrdinalIgnoreCase))).ToList();
+
+        // 1. Free Spot APIs (Bitcoin: CoinGecko/Coinbase, Gold: GoldPrice.org/PAXG)
+        var btcRows = spotRows.Where(r => r.Kind == TrackedAssetKind.Bitcoin).ToList();
+        var goldRows = spotRows.Where(r => r.Kind == TrackedAssetKind.Gold).ToList();
 
         if (btcRows.Count > 0 || goldRows.Count > 0)
         {
             var (cgBtc, cgGoldOz) = await FetchCoinGeckoSpotAsync();
 
-            // Bitcoin
             if (btcRows.Count > 0)
             {
                 if (cgBtc.Count == 0)
@@ -246,7 +263,7 @@ public class SecurityPriceService
                     {
                         r.NewPrice = Math.Round(price, 2);
                         r.Updated = r.NewPrice != r.PreviousPrice;
-                        r.Status = r.Updated ? "Spot BTC actualisé" : "Inchangé";
+                        r.Status = r.Updated ? "Spot BTC ✓" : "Spot BTC inchangé";
                         if (r.Updated) totalUpdated++;
                     }
                     else
@@ -258,7 +275,6 @@ public class SecurityPriceService
                 }
             }
 
-            // Gold (spot troy oz -> scaled to GramsPerUnit, e.g. 1000g for 1kg bar)
             if (goldRows.Count > 0)
             {
                 var goldOzMap = await FetchGoldPriceOrgOzAsync();
@@ -273,7 +289,7 @@ public class SecurityPriceService
                         var scaledPrice = pricePerOz * (r.GramsPerUnit / TroyOunceGrams);
                         r.NewPrice = Math.Round(scaledPrice, 2);
                         r.Updated = r.NewPrice != r.PreviousPrice;
-                        r.Status = r.Updated ? $"Spot {r.UnitLabel} actualisé" : "Inchangé";
+                        r.Status = r.Updated ? $"Spot {r.UnitLabel} ✓" : $"Spot {r.UnitLabel} inchangé";
                         if (r.Updated) totalUpdated++;
                     }
                     else
@@ -286,59 +302,114 @@ public class SecurityPriceService
             }
         }
 
-        // 2. ISIN securities: Finnhub direct market API first (if key configured), then Gemini Search fallback for unresolved ISINs
-        var isinRows = rows.Where(r => r.Kind == TrackedAssetKind.Isin).ToList();
-        if (isinRows.Count > 0)
+        // 2. Finnhub (per-instrument selection)
+        if (finnhubRows.Count > 0)
         {
-            var unresolved = new List<IsinPriceRow>(isinRows);
-
             if (!string.IsNullOrWhiteSpace(settings.FinnhubApiKey))
             {
                 try
                 {
-                    var (fhUpdated, remaining) = await FetchViaFinnhubAsync(isinRows, settings.FinnhubApiKey.Trim());
+                    var (fhUpdated, unresolved) = await FetchViaFinnhubAsync(finnhubRows, settings.FinnhubApiKey.Trim());
                     totalUpdated += fhUpdated;
-                    unresolved = remaining;
-                }
-                catch (Exception ex)
-                {
-                    notes.Add($"Finnhub indisponible ({ex.Message})");
-                }
-            }
-
-            if (unresolved.Count > 0)
-            {
-                if (!string.IsNullOrWhiteSpace(settings.AiApiKey) && settings.AiProvider == "Gemini")
-                {
-                    try
-                    {
-                        var (isinUpdated, _) = await FetchViaGeminiSearchAsync(unresolved, settings);
-                        totalUpdated += isinUpdated;
-                    }
-                    catch (Exception ex)
-                    {
-                        foreach (var r in unresolved)
-                        {
-                            r.NewPrice = r.PreviousPrice;
-                            r.Updated = false;
-                            r.Status = "Cours précédent conservé";
-                        }
-                        notes.Add($"ISIN Gemini indisponible ({ex.Message})");
-                    }
-                }
-                else
-                {
                     foreach (var r in unresolved)
                     {
                         r.NewPrice = r.PreviousPrice;
                         r.Updated = false;
-                        r.Status = string.IsNullOrWhiteSpace(settings.FinnhubApiKey)
-                            ? "Clé Finnhub ou Gemini requise"
-                            : "Non couvert Finnhub (précédent conservé)";
+                        r.Status = "Finnhub : non trouvé";
                     }
-                    if (string.IsNullOrWhiteSpace(settings.FinnhubApiKey))
-                        notes.Add("Configurez une clé Finnhub ou Gemini pour les titres ISIN");
                 }
+                catch (Exception ex)
+                {
+                    foreach (var r in finnhubRows)
+                    {
+                        r.NewPrice = r.PreviousPrice;
+                        r.Updated = false;
+                        r.Status = "Finnhub indisponible";
+                    }
+                    notes.Add($"Finnhub indisponible ({ex.Message})");
+                }
+            }
+            else
+            {
+                foreach (var r in finnhubRows)
+                {
+                    r.NewPrice = r.PreviousPrice;
+                    r.Updated = false;
+                    r.Status = "Clé Finnhub requise";
+                }
+                notes.Add("Clé Finnhub manquante");
+            }
+        }
+
+        // 3. Twelve Data (per-instrument selection)
+        if (twelveRows.Count > 0)
+        {
+            if (!string.IsNullOrWhiteSpace(settings.TwelveDataApiKey))
+            {
+                try
+                {
+                    var (tdUpdated, unresolved) = await FetchViaTwelveDataAsync(twelveRows, settings.TwelveDataApiKey.Trim(), effectiveRates);
+                    totalUpdated += tdUpdated;
+                    foreach (var r in unresolved)
+                    {
+                        r.NewPrice = r.PreviousPrice;
+                        r.Updated = false;
+                        r.Status = "Twelve Data : non trouvé";
+                    }
+                }
+                catch (Exception ex)
+                {
+                    foreach (var r in twelveRows)
+                    {
+                        r.NewPrice = r.PreviousPrice;
+                        r.Updated = false;
+                        r.Status = "Twelve Data indisponible";
+                    }
+                    notes.Add($"Twelve Data indisponible ({ex.Message})");
+                }
+            }
+            else
+            {
+                foreach (var r in twelveRows)
+                {
+                    r.NewPrice = r.PreviousPrice;
+                    r.Updated = false;
+                    r.Status = "Clé Twelve Data requise";
+                }
+                notes.Add("Clé Twelve Data manquante");
+            }
+        }
+
+        // 4. Gemini Search Grounding (default for ISIN securities)
+        if (geminiRows.Count > 0)
+        {
+            if (!string.IsNullOrWhiteSpace(settings.AiApiKey) && settings.AiProvider == "Gemini")
+            {
+                try
+                {
+                    var (gemUpdated, _) = await FetchViaGeminiSearchAsync(geminiRows, settings);
+                    totalUpdated += gemUpdated;
+                }
+                catch (Exception ex)
+                {
+                    foreach (var r in geminiRows)
+                    {
+                        r.NewPrice = r.PreviousPrice;
+                        r.Updated = false;
+                        r.Status = "Gemini indisponible";
+                    }
+                    notes.Add($"Gemini indisponible ({ex.Message})");
+                }
+            }
+            else
+            {
+                foreach (var r in geminiRows)
+                {
+                    r.NewPrice = r.PreviousPrice;
+                    r.Updated = false;
+                    r.Status = "Clé Gemini requise";
+                }
+                notes.Add("Configurez votre clé Gemini");
             }
         }
 
@@ -594,6 +665,152 @@ public class SecurityPriceService
         }
         catch { }
 
+        return 0m;
+    }
+
+    /// <summary>
+    /// Fetches live prices via Twelve Data API (https://api.twelvedata.com, CORS-friendly).
+    /// Supports stocks/ETFs (by ISIN lookup or Symbol), Bitcoin (BTC/CHF, BTC/USD), and Gold (XAU/USD scaled to unit).
+    /// </summary>
+    private async Task<(int UpdatedCount, List<IsinPriceRow> Unresolved)> FetchViaTwelveDataAsync(
+        List<IsinPriceRow> rows,
+        string apiKey,
+        IReadOnlyList<ExchangeRate> rates)
+    {
+        int updatedCount = 0;
+        var unresolved = new List<IsinPriceRow>();
+
+        foreach (var r in rows)
+        {
+            decimal price = 0m;
+            string matchedSymbol = string.Empty;
+
+            if (r.Kind == TrackedAssetKind.Bitcoin)
+            {
+                var curr = CurrencyService.Normalize(r.Currency);
+                var directSym = $"BTC/{curr}";
+                price = await FetchTwelveDataPriceAsync(directSym, apiKey);
+                if (price > 0m)
+                {
+                    matchedSymbol = directSym;
+                }
+                else
+                {
+                    var usd = await FetchTwelveDataPriceAsync("BTC/USD", apiKey);
+                    if (usd > 0m)
+                    {
+                        price = _currency.Convert(usd, "USD", curr, rates);
+                        matchedSymbol = "BTC/USD";
+                    }
+                }
+            }
+            else if (r.Kind == TrackedAssetKind.Gold)
+            {
+                var curr = CurrencyService.Normalize(r.Currency);
+                var ozUsd = await FetchTwelveDataPriceAsync("XAU/USD", apiKey);
+                if (ozUsd > 0m)
+                {
+                    var ozInCurr = _currency.Convert(ozUsd, "USD", curr, rates);
+                    price = ozInCurr * (r.GramsPerUnit / TroyOunceGrams);
+                    matchedSymbol = "XAU/USD";
+                }
+            }
+            else
+            {
+                var candidates = new List<string>();
+                if (!string.IsNullOrWhiteSpace(r.Isin))
+                {
+                    var foundSym = await SearchTwelveDataSymbolAsync(r.Isin, r.Currency, apiKey);
+                    if (!string.IsNullOrWhiteSpace(foundSym))
+                        candidates.Add(foundSym);
+                }
+                var rawSym = r.Symbol?.Trim().ToUpperInvariant();
+                if (!string.IsNullOrWhiteSpace(rawSym) && !candidates.Contains(rawSym, StringComparer.OrdinalIgnoreCase))
+                    candidates.Add(rawSym);
+
+                foreach (var sym in candidates)
+                {
+                    price = await FetchTwelveDataPriceAsync(sym, apiKey);
+                    if (price > 0m)
+                    {
+                        matchedSymbol = sym;
+                        break;
+                    }
+                }
+            }
+
+            if (price > 0m)
+            {
+                r.NewPrice = Math.Round(price, r.Kind == TrackedAssetKind.Isin ? 4 : 2);
+                r.Updated = r.NewPrice != r.PreviousPrice;
+                r.Status = r.Updated ? $"Twelve Data ({matchedSymbol}) ✓" : $"Twelve Data ({matchedSymbol}) inchangé";
+                if (r.Updated) updatedCount++;
+            }
+            else
+            {
+                unresolved.Add(r);
+            }
+        }
+
+        return (updatedCount, unresolved);
+    }
+
+    private async Task<string?> SearchTwelveDataSymbolAsync(string query, string expectedCurrency, string apiKey)
+    {
+        try
+        {
+            var url = $"https://api.twelvedata.com/symbol_search?symbol={Uri.EscapeDataString(query)}&apikey={Uri.EscapeDataString(apiKey)}";
+            using var resp = await _http.GetAsync(url);
+            if (!resp.IsSuccessStatusCode) return null;
+
+            var body = await resp.Content.ReadAsStringAsync();
+            using var doc = JsonDocument.Parse(body);
+            if (!doc.RootElement.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array)
+                return null;
+
+            var targetCurr = CurrencyService.Normalize(expectedCurrency);
+            string? fallback = null;
+
+            foreach (var item in data.EnumerateArray())
+            {
+                var sym = item.TryGetProperty("symbol", out var sEl) ? sEl.GetString()?.Trim() : null;
+                if (string.IsNullOrWhiteSpace(sym)) continue;
+                var exch = item.TryGetProperty("exchange", out var eEl) ? eEl.GetString()?.Trim() : null;
+                var curr = item.TryGetProperty("currency", out var cEl) ? cEl.GetString()?.Trim().ToUpperInvariant() : null;
+                var qualified = !string.IsNullOrWhiteSpace(exch) && !sym.Contains(':') ? $"{sym}:{exch}" : sym;
+
+                fallback ??= qualified;
+                if (curr == targetCurr)
+                    return qualified;
+            }
+
+            return fallback;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private async Task<decimal> FetchTwelveDataPriceAsync(string symbol, string apiKey)
+    {
+        try
+        {
+            var url = $"https://api.twelvedata.com/price?symbol={Uri.EscapeDataString(symbol)}&apikey={Uri.EscapeDataString(apiKey)}";
+            using var resp = await _http.GetAsync(url);
+            if (!resp.IsSuccessStatusCode) return 0m;
+
+            var body = await resp.Content.ReadAsStringAsync();
+            using var doc = JsonDocument.Parse(body);
+            if (doc.RootElement.TryGetProperty("price", out var pEl))
+            {
+                if (pEl.ValueKind == JsonValueKind.Number && pEl.TryGetDecimal(out var d))
+                    return d;
+                if (pEl.ValueKind == JsonValueKind.String)
+                    return StatementScannerService.ParseFlexibleDecimal(pEl.GetString());
+            }
+        }
+        catch { }
         return 0m;
     }
 

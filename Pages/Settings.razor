@@ -221,8 +221,13 @@
         </div>
 
         <div class="field" style="margin-top:12px;">
-            <label>Clé API Finnhub (optionnelle — cours boursiers directs, gratuit sur finnhub.io)</label>
-            <input class="input" type="password" @bind="_settings.FinnhubApiKey" placeholder="Collez votre clé API Finnhub (repli auto sur Gemini)" />
+            <label>Clé API Finnhub (optionnelle — gratuit sur finnhub.io)</label>
+            <input class="input" type="password" @bind="_settings.FinnhubApiKey" placeholder="Collez votre clé API Finnhub" />
+        </div>
+
+        <div class="field" style="margin-top:12px;">
+            <label>Clé API Twelve Data (optionnelle — gratuit sur twelvedata.com)</label>
+            <input class="input" type="password" @bind="_settings.TwelveDataApiKey" placeholder="Collez votre clé API Twelve Data" />
         </div>
 
         <div class="btn-row" style="margin-top:16px;">
@@ -318,7 +323,7 @@
     </div>
 
     <p style="font-size:13px; color:var(--text-muted); margin-top:0;">
-        Met à jour en un clic les <strong>taux de change BCE</strong>, le <strong>Bitcoin (BTC/XBT)</strong>, l'<strong>Or physique (lingots 1 kg / oz)</strong> et les <strong>titres ISIN</strong> (via <strong>Finnhub</strong> en priorité si une clé est configurée, avec repli automatique sur <strong>Gemini Search</strong>).
+        Met à jour en un clic les <strong>taux de change BCE</strong>, le <strong>Bitcoin (BTC/XBT)</strong>, l'<strong>Or physique (1 kg / oz)</strong> et les <strong>titres ISIN</strong> selon la source choisie pour chaque instrument (<strong>Gemini par défaut</strong>, Finnhub ou Twelve Data).
         <strong>Si un cours n'est pas trouvé, son prix précédent est conservé inchangé.</strong>
     </p>
 
@@ -349,6 +354,7 @@
                     <tr>
                         <th>Code / Type</th>
                         <th>Actif</th>
+                        <th>Source</th>
                         <th>Devise</th>
                         <th class="num">Cours précédent</th>
                         <th class="num">Nouveau cours</th>
@@ -379,6 +385,19 @@
                                 <div style="font-size:11.5px; color:var(--text-muted);">
                                     @(!string.IsNullOrWhiteSpace(r.Symbol) ? $"{r.Symbol} · " : "")au @r.LastDate.ToString("dd.MM.yyyy")
                                 </div>
+                            </td>
+                            <td>
+                                <select class="input" style="min-width:130px; padding:4px 8px; font-size:12px;"
+                                        value="@r.Source"
+                                        @onchange="e => OnInstrumentSourceChangedAsync(r, e)">
+                                    @if (r.Kind != TrackedAssetKind.Isin)
+                                    {
+                                        <option value="Spot">Spot gratuit</option>
+                                    }
+                                    <option value="Gemini">Gemini @(r.Kind == TrackedAssetKind.Isin ? "(défaut)" : "")</option>
+                                    <option value="Finnhub">Finnhub</option>
+                                    <option value="TwelveData">Twelve Data</option>
+                                </select>
                             </td>
                             <td><span class="badge badge-neutral">@r.Currency</span></td>
                             <td class="num" style="color:var(--text-muted);">
@@ -507,6 +526,8 @@
             AiApiKey = s.AiApiKey,
             AiModel = s.AiModel,
             FinnhubApiKey = s.FinnhubApiKey,
+            TwelveDataApiKey = s.TwelveDataApiKey,
+            InstrumentPriceSources = new Dictionary<string, string>(s.InstrumentPriceSources ?? new(), StringComparer.OrdinalIgnoreCase),
             Theme = s.Theme,
             LastSyncAt = s.LastSyncAt,
             LastSyncFileName = s.LastSyncFileName,
@@ -571,6 +592,17 @@
     {
         await VaultState.UpdateExchangeRatesAsync(_rates);
         ShowBanner("Taux de change sauvegardés.", false);
+    }
+
+    private async Task OnInstrumentSourceChangedAsync(IsinPriceRow row, ChangeEventArgs e)
+    {
+        var chosen = e.Value?.ToString();
+        if (string.IsNullOrWhiteSpace(chosen)) return;
+        row.Source = chosen;
+        VaultState.Vault.Settings.InstrumentPriceSources ??= new(StringComparer.OrdinalIgnoreCase);
+        VaultState.Vault.Settings.InstrumentPriceSources[row.Key] = chosen;
+        _settings.InstrumentPriceSources[row.Key] = chosen;
+        await VaultState.PersistAsync();
     }
 
     private void OnManualPriceEdited(IsinPriceRow row)
