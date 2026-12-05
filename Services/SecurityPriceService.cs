@@ -6,12 +6,23 @@ using Patrimoine.Models;
 
 namespace Patrimoine.Services;
 
+public enum TrackedAssetKind
+{
+    Isin,
+    Bitcoin,
+    Gold
+}
+
 public class IsinPriceRow
 {
+    public string Key { get; set; } = string.Empty;
+    public TrackedAssetKind Kind { get; set; } = TrackedAssetKind.Isin;
     public string Isin { get; set; } = string.Empty;
     public string Symbol { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public string Currency { get; set; } = "CHF";
+    public decimal GramsPerUnit { get; set; } = 31.1034768m; // For Gold (1000g = 1kg bar, 31.1034768g = 1 troy oz)
+    public string UnitLabel { get; set; } = string.Empty;
     public decimal PreviousPrice { get; set; }
     public decimal NewPrice { get; set; }
     public DateOnly LastDate { get; set; }
@@ -19,19 +30,32 @@ public class IsinPriceRow
     public bool Updated { get; set; }
 }
 
+public record MarketRefreshResult(
+    bool FxUpdated,
+    int AssetsUpdatedCount,
+    int AccountsAffected,
+    DateTimeOffset RefreshedAt,
+    string SummaryMessage,
+    List<IsinPriceRow> Rows
+);
+
 public class SecurityPriceService
 {
+    private const decimal TroyOunceGrams = 31.1034768m;
     private readonly HttpClient _http;
     private readonly PortfolioAnalyticsService _analytics;
+    private readonly CurrencyService _currency;
 
-    public SecurityPriceService(HttpClient http, PortfolioAnalyticsService analytics)
+    public SecurityPriceService(HttpClient http, PortfolioAnalyticsService analytics, CurrencyService currency)
     {
         _http = http;
         _analytics = analytics;
+        _currency = currency;
     }
 
     /// <summary>
-    /// Collects all unique securities with an ISIN from the latest snapshot of each active account.
+    /// Collects all unique tracked market assets (ISIN securities, Bitcoin/XBT, and Gold/XAU/1kg)
+    /// from the latest snapshot of each active account.
     /// </summary>
     public List<IsinPriceRow> GetTrackedIsins(PatrimoineVault vault)
     {
@@ -44,18 +68,22 @@ public class SecurityPriceService
 
             foreach (var pos in snap.Positions)
             {
-                var isin = pos.Isin?.Trim().ToUpperInvariant();
-                if (string.IsNullOrWhiteSpace(isin)) continue;
-
                 var currency = CurrencyService.Normalize(string.IsNullOrWhiteSpace(pos.Currency) ? account.Currency : pos.Currency);
-                if (!map.TryGetValue(isin, out var existing) || snap.Date >= existing.LastDate)
+                var (kind, key, gramsPerUnit, unitLabel) = ClassifyPosition(pos, currency);
+                if (string.IsNullOrWhiteSpace(key)) continue;
+
+                if (!map.TryGetValue(key, out var existing) || snap.Date >= existing.LastDate)
                 {
-                    map[isin] = new IsinPriceRow
+                    map[key] = new IsinPriceRow
                     {
-                        Isin = isin,
+                        Key = key,
+                        Kind = kind,
+                        Isin = pos.Isin?.Trim().ToUpperInvariant() ?? string.Empty,
                         Symbol = pos.Symbol,
                         Name = pos.Name,
                         Currency = currency,
+                        GramsPerUnit = gramsPerUnit,
+                        UnitLabel = unitLabel,
                         PreviousPrice = pos.UnitPrice,
                         NewPrice = pos.UnitPrice,
                         LastDate = snap.Date,
@@ -66,47 +94,348 @@ public class SecurityPriceService
             }
         }
 
-        return map.Values.OrderBy(r => r.Name).ToList();
+        return map.Values
+            .OrderBy(r => r.Kind == TrackedAssetKind.Isin ? 2 : (r.Kind == TrackedAssetKind.Bitcoin ? 0 : 1))
+            .ThenBy(r => r.Name)
+            .ToList();
+    }
+
+    private static (TrackedAssetKind Kind, string Key, decimal GramsPerUnit, string UnitLabel) ClassifyPosition(Position pos, string currency)
+    {
+        var sym = (pos.Symbol ?? string.Empty).Trim().ToUpperInvariant();
+        var name = (pos.Name ?? string.Empty).Trim();
+        var nameLower = name.ToLowerInvariant();
+        var isin = (pos.Isin ?? string.Empty).Trim().ToUpperInvariant();
+
+        // 1. Bitcoin (BTC / XBT) — prioritize over ISIN if clearly spot BTC/XBT
+        if (sym is "BTC" or "XBT" or "XXBT" or "BTCUSD" or "BTCCHF" or "BTCEUR"
+            || (string.IsNullOrWhiteSpace(isin) && (pos.AssetClass == AssetClass.Crypto || nameLower.Contains("bitcoin") || Regex.IsMatch(nameLower, @"\b(btc|xbt)\b"))))
+        {
+            if (sym is "BTC" or "XBT" or "XXBT" or "BTCUSD" or "BTCCHF" or "BTCEUR"
+                || nameLower.Contains("bitcoin")
+                || Regex.IsMatch(nameLower, @"\b(btc|xbt)\b"))
+            {
+                return (TrackedAssetKind.Bitcoin, $"BTC:{currency}", 1m, "1 BTC (XBT)");
+            }
+        }
+
+        // 2. Physical Gold / XAU (1kg bar, 100g, 50g, 1g, or troy oz)
+        var isGoldSymbol = sym is "XAU" or "GOLD" or "OR" or "XAUKG" or "XAUUSD" or "XAUCHF" or "XAUEUR" or "GC=F";
+        var isGoldName = Regex.IsMatch(nameLower, @"\b(gold|xau|lingot|lingotin|vreneli|or\s+physique|or\s+fin|or\s+1\s*kg)\b")
+                         || (pos.AssetClass == AssetClass.Commodity && (nameLower.Contains("gold") || Regex.IsMatch(nameLower, @"\bor\b")));
+
+        if (isGoldSymbol || (string.IsNullOrWhiteSpace(isin) && isGoldName))
+        {
+            var (grams, label) = DetectGoldUnit(nameLower, sym, pos.UnitPrice);
+            return (TrackedAssetKind.Gold, $"GOLD:{grams.ToString("0.####", CultureInfo.InvariantCulture)}:{currency}", grams, label);
+        }
+
+        // 3. Standard ISIN securities (stocks, ETFs, funds, bonds)
+        if (!string.IsNullOrWhiteSpace(isin))
+            return (TrackedAssetKind.Isin, $"ISIN:{isin}", 0m, isin);
+
+        return (TrackedAssetKind.Isin, string.Empty, 0m, string.Empty);
+    }
+
+    private static (decimal Grams, string Label) DetectGoldUnit(string nameLower, string symUpper, decimal currentUnitPrice)
+    {
+        if (symUpper.Contains("KG") || Regex.IsMatch(nameLower, @"\b(1\s*kg|kg|kilo|kilogram|lingot)\b"))
+            return (1000m, "Or 1 kg");
+
+        var gramMatch = Regex.Match(nameLower, @"\b(\d+(?:[.,]\d+)?)\s*(?:g|gr|gram|gramme|grammes)\b");
+        if (gramMatch.Success)
+        {
+            var g = StatementScannerService.ParseFlexibleDecimal(gramMatch.Groups[1].Value);
+            if (g > 0m) return (g, $"Or {g:0.##} g");
+        }
+
+        // Heuristic: if unit price is clearly in the 1kg bar range (> 25'000 CHF/EUR/USD), treat as 1kg
+        if (currentUnitPrice >= 25_000m)
+            return (1000m, "Or 1 kg");
+
+        return (TroyOunceGrams, "Or 1 oz");
     }
 
     /// <summary>
-    /// Refreshes prices for the given ISIN rows.
+    /// Unified 1-click refresh: updates ECB FX rates, Bitcoin (XBT), Gold (XAU / 1kg), and ISIN securities,
+    /// applies changes to the vault, and records LastMarketRefreshAt.
+    /// </summary>
+    public async Task<MarketRefreshResult> RefreshAllMarketsAsync(PatrimoineVault vault, bool createTodaySnapshot = true)
+    {
+        var summaryParts = new List<string>();
+        bool fxUpdated = false;
+
+        // 1. Refresh ECB FX rates first so crypto/gold currency conversions use fresh FX
+        var (fxOk, fxMsg, updatedRates) = await _currency.FetchLiveRatesAsync(vault.ExchangeRates);
+        if (fxOk && updatedRates is not null)
+        {
+            vault.ExchangeRates = updatedRates;
+            fxUpdated = true;
+            summaryParts.Add($"Devises BCE ✓");
+        }
+        else
+        {
+            summaryParts.Add("Devises : taux locaux conservés");
+        }
+
+        // 2. Refresh Bitcoin, Gold, and ISIN securities
+        var rows = GetTrackedIsins(vault);
+        int updatedAssets = 0;
+        int affectedAccounts = 0;
+
+        if (rows.Count > 0)
+        {
+            var (count, _) = await RefreshPricesAsync(rows, vault.Settings, vault.ExchangeRates);
+            updatedAssets = count;
+            affectedAccounts = ApplyPricesToVault(vault, rows, createTodaySnapshot);
+
+            var btcCount = rows.Count(r => r.Kind == TrackedAssetKind.Bitcoin && r.Updated);
+            var goldCount = rows.Count(r => r.Kind == TrackedAssetKind.Gold && r.Updated);
+            var isinCount = rows.Count(r => r.Kind == TrackedAssetKind.Isin && r.Updated);
+
+            if (btcCount > 0) summaryParts.Add("Bitcoin ✓");
+            if (goldCount > 0) summaryParts.Add("Or ✓");
+            if (isinCount > 0) summaryParts.Add($"{isinCount} titre(s) ISIN ✓");
+            if (updatedAssets == 0) summaryParts.Add("Cours titres/actifs inchangés");
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        vault.Settings.LastMarketRefreshAt = now;
+
+        var fullMessage = $"Actualisation terminée ({now.ToLocalTime():dd.MM.yyyy HH:mm}) : {string.Join(" · ", summaryParts)}.";
+        return new MarketRefreshResult(fxUpdated, updatedAssets, affectedAccounts, now, fullMessage, rows);
+    }
+
+    /// <summary>
+    /// Refreshes prices for all tracked rows (Bitcoin, Gold, and ISIN securities).
     /// If a price cannot be found, strictly keeps the previous price untouched.
     /// </summary>
     public async Task<(int UpdatedCount, string SummaryMessage)> RefreshPricesAsync(
         List<IsinPriceRow> rows,
-        AppSettings settings)
+        AppSettings settings,
+        IReadOnlyList<ExchangeRate>? rates = null)
     {
         if (rows.Count == 0)
-            return (0, "Aucun titre avec code ISIN n'est présent dans vos comptes.");
+            return (0, "Aucun titre (ISIN, Bitcoin ou Or) n'est présent dans vos comptes.");
 
-        // 1. Preferred: Google Gemini with Google Search Grounding (works natively in browser CORS for any Swiss/EU/US ISIN)
-        if (!string.IsNullOrWhiteSpace(settings.AiApiKey) && settings.AiProvider == "Gemini")
+        var effectiveRates = rates ?? PatrimoineVault.DefaultExchangeRates();
+        int totalUpdated = 0;
+        var notes = new List<string>();
+
+        // 1. Bitcoin & Gold (FREE, CORS-friendly public spot APIs — no API key required)
+        var btcRows = rows.Where(r => r.Kind == TrackedAssetKind.Bitcoin).ToList();
+        var goldRows = rows.Where(r => r.Kind == TrackedAssetKind.Gold).ToList();
+
+        if (btcRows.Count > 0 || goldRows.Count > 0)
         {
-            try
+            var (cgBtc, cgGoldOz) = await FetchCoinGeckoSpotAsync();
+
+            // Bitcoin
+            if (btcRows.Count > 0)
             {
-                return await FetchViaGeminiSearchAsync(rows, settings);
+                if (cgBtc.Count == 0)
+                {
+                    var cbUsd = await FetchCoinbaseBtcUsdAsync();
+                    if (cbUsd > 0m) cgBtc["USD"] = cbUsd;
+                }
+
+                foreach (var r in btcRows)
+                {
+                    var price = ResolveCurrencySpot(cgBtc, r.Currency, effectiveRates);
+                    if (price > 0m)
+                    {
+                        r.NewPrice = Math.Round(price, 2);
+                        r.Updated = r.NewPrice != r.PreviousPrice;
+                        r.Status = r.Updated ? "Spot BTC actualisé" : "Inchangé";
+                        if (r.Updated) totalUpdated++;
+                    }
+                    else
+                    {
+                        r.NewPrice = r.PreviousPrice;
+                        r.Updated = false;
+                        r.Status = "Cours précédent conservé";
+                    }
+                }
             }
-            catch (Exception ex)
+
+            // Gold (spot troy oz -> scaled to GramsPerUnit, e.g. 1000g for 1kg bar)
+            if (goldRows.Count > 0)
             {
-                foreach (var r in rows)
+                var goldOzMap = await FetchGoldPriceOrgOzAsync();
+                if (goldOzMap.Count == 0 && cgGoldOz.Count > 0)
+                    goldOzMap = cgGoldOz;
+
+                foreach (var r in goldRows)
+                {
+                    var pricePerOz = ResolveCurrencySpot(goldOzMap, r.Currency, effectiveRates);
+                    if (pricePerOz > 0m)
+                    {
+                        var scaledPrice = pricePerOz * (r.GramsPerUnit / TroyOunceGrams);
+                        r.NewPrice = Math.Round(scaledPrice, 2);
+                        r.Updated = r.NewPrice != r.PreviousPrice;
+                        r.Status = r.Updated ? $"Spot {r.UnitLabel} actualisé" : "Inchangé";
+                        if (r.Updated) totalUpdated++;
+                    }
+                    else
+                    {
+                        r.NewPrice = r.PreviousPrice;
+                        r.Updated = false;
+                        r.Status = "Cours précédent conservé";
+                    }
+                }
+            }
+        }
+
+        // 2. ISIN securities (Google Gemini with Google Search Grounding)
+        var isinRows = rows.Where(r => r.Kind == TrackedAssetKind.Isin).ToList();
+        if (isinRows.Count > 0)
+        {
+            if (!string.IsNullOrWhiteSpace(settings.AiApiKey) && settings.AiProvider == "Gemini")
+            {
+                try
+                {
+                    var (isinUpdated, _) = await FetchViaGeminiSearchAsync(isinRows, settings);
+                    totalUpdated += isinUpdated;
+                }
+                catch (Exception ex)
+                {
+                    foreach (var r in isinRows)
+                    {
+                        r.NewPrice = r.PreviousPrice;
+                        r.Updated = false;
+                        r.Status = "Cours précédent conservé";
+                    }
+                    notes.Add($"ISIN Gemini indisponible ({ex.Message})");
+                }
+            }
+            else
+            {
+                foreach (var r in isinRows)
                 {
                     r.NewPrice = r.PreviousPrice;
                     r.Updated = false;
-                    r.Status = "Cours précédent conservé";
+                    r.Status = "Clé Gemini requise (ou saisie manuelle)";
                 }
-                return (0, $"Actualisation Gemini indisponible ({ex.Message}). Cours précédents conservés.");
+                notes.Add("Configurez votre clé Gemini pour les titres ISIN");
             }
         }
 
-        // 2. No Gemini key configured: keep previous prices and inform user clearly
-        foreach (var r in rows)
+        var msg = totalUpdated > 0
+            ? $"{totalUpdated} actif(s) actualisé(s) sur {rows.Count}."
+            : $"Aucun nouveau cours trouvé sur {rows.Count} actif(s). Cours précédents conservés.";
+        if (notes.Count > 0)
+            msg += " " + string.Join(" · ", notes) + ".";
+
+        return (totalUpdated, msg);
+    }
+
+    private decimal ResolveCurrencySpot(Dictionary<string, decimal> spotMap, string targetCurrency, IReadOnlyList<ExchangeRate> rates)
+    {
+        if (spotMap.Count == 0) return 0m;
+        var target = CurrencyService.Normalize(targetCurrency);
+        if (spotMap.TryGetValue(target, out var direct) && direct > 0m)
+            return direct;
+
+        // Convert from CHF or USD or EUR using live FX rates
+        foreach (var pivot in new[] { "CHF", "USD", "EUR" })
         {
-            r.NewPrice = r.PreviousPrice;
-            r.Updated = false;
-            r.Status = "Cours précédent conservé";
+            if (spotMap.TryGetValue(pivot, out var pivotVal) && pivotVal > 0m)
+                return _currency.Convert(pivotVal, pivot, target, rates);
         }
-        return (0, "Configurez votre clé API Gemini ci-dessus pour l'actualisation automatique par ISIN, ou saisissez directement les nouveaux cours dans le tableau.");
+
+        var first = spotMap.First();
+        return _currency.Convert(first.Value, first.Key, target, rates);
+    }
+
+    /// <summary>
+    /// Fetches Bitcoin (BTC) and PAX Gold (1 PAXG = 1 fine troy oz LBMA Gold) spot prices from CoinGecko (CORS-friendly, no key).
+    /// </summary>
+    private async Task<(Dictionary<string, decimal> Btc, Dictionary<string, decimal> GoldOz)> FetchCoinGeckoSpotAsync()
+    {
+        var btc = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
+        var gold = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            var url = "https://api.coingecko.com/api/v3/simple/price?ids=bitcoin,pax-gold&vs_currencies=chf,eur,usd,gbp";
+            using var resp = await _http.GetAsync(url);
+            if (!resp.IsSuccessStatusCode) return (btc, gold);
+
+            var body = await resp.Content.ReadAsStringAsync();
+            using var doc = JsonDocument.Parse(body);
+
+            if (doc.RootElement.TryGetProperty("bitcoin", out var btcEl) && btcEl.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var prop in btcEl.EnumerateObject())
+                {
+                    if (prop.Value.ValueKind == JsonValueKind.Number && prop.Value.TryGetDecimal(out var v) && v > 0m)
+                        btc[prop.Name.ToUpperInvariant()] = v;
+                }
+            }
+
+            if (doc.RootElement.TryGetProperty("pax-gold", out var goldEl) && goldEl.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var prop in goldEl.EnumerateObject())
+                {
+                    if (prop.Value.ValueKind == JsonValueKind.Number && prop.Value.TryGetDecimal(out var v) && v > 0m)
+                        gold[prop.Name.ToUpperInvariant()] = v;
+                }
+            }
+        }
+        catch { /* fallback handled by caller */ }
+
+        return (btc, gold);
+    }
+
+    private async Task<decimal> FetchCoinbaseBtcUsdAsync()
+    {
+        try
+        {
+            using var resp = await _http.GetAsync("https://api.coinbase.com/v2/prices/BTC-USD/spot");
+            if (!resp.IsSuccessStatusCode) return 0m;
+            var body = await resp.Content.ReadAsStringAsync();
+            using var doc = JsonDocument.Parse(body);
+            if (doc.RootElement.TryGetProperty("data", out var data)
+                && data.TryGetProperty("amount", out var amt))
+            {
+                return StatementScannerService.ParseFlexibleDecimal(amt.GetString());
+            }
+        }
+        catch { }
+        return 0m;
+    }
+
+    /// <summary>
+    /// Fetches live Gold spot price per troy oz from GoldPrice.org (CORS-friendly public endpoint).
+    /// </summary>
+    private async Task<Dictionary<string, decimal>> FetchGoldPriceOrgOzAsync()
+    {
+        var map = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            using var resp = await _http.GetAsync("https://data-asg.goldprice.org/dbXRates/CHF,EUR,USD");
+            if (!resp.IsSuccessStatusCode) return map;
+
+            var body = await resp.Content.ReadAsStringAsync();
+            using var doc = JsonDocument.Parse(body);
+            if (doc.RootElement.TryGetProperty("items", out var items) && items.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in items.EnumerateArray())
+                {
+                    var curr = item.TryGetProperty("curr", out var cEl) ? cEl.GetString()?.Trim().ToUpperInvariant() : null;
+                    if (!string.IsNullOrWhiteSpace(curr)
+                        && item.TryGetProperty("xauPrice", out var pEl)
+                        && pEl.ValueKind == JsonValueKind.Number
+                        && pEl.TryGetDecimal(out var price)
+                        && price > 0m)
+                    {
+                        map[curr] = price;
+                    }
+                }
+            }
+        }
+        catch { /* fallback to CoinGecko PAXG */ }
+
+        return map;
     }
 
     private async Task<(int UpdatedCount, string SummaryMessage)> FetchViaGeminiSearchAsync(
@@ -219,20 +548,20 @@ public class SecurityPriceService
         }
 
         var msg = updatedCount > 0
-            ? $"{updatedCount} titre(s) actualisé(s) sur {rows.Count}. Les titres non trouvés conservent leur cours précédent."
-            : $"Aucun nouveau cours trouvé sur {rows.Count} titre(s). Les cours précédents ont été conservés.";
+            ? $"{updatedCount} titre(s) actualisé(s) sur {rows.Count}."
+            : $"Aucun nouveau cours trouvé sur {rows.Count} titre(s).";
         return (updatedCount, msg);
     }
 
     /// <summary>
-    /// Applies the updated ISIN prices to the vault's active accounts.
+    /// Applies updated prices (ISIN, Bitcoin, Gold) to the vault's active accounts.
     /// If createTodaySnapshot is true, creates/updates a snapshot dated today so historical dates remain intact.
     /// </summary>
     public int ApplyPricesToVault(PatrimoineVault vault, IReadOnlyList<IsinPriceRow> rows, bool createTodaySnapshot)
     {
         var priceMap = rows
-            .Where(r => !string.IsNullOrWhiteSpace(r.Isin) && r.NewPrice > 0m && r.NewPrice != r.PreviousPrice)
-            .ToDictionary(r => r.Isin.Trim().ToUpperInvariant(), r => r.NewPrice, StringComparer.OrdinalIgnoreCase);
+            .Where(r => !string.IsNullOrWhiteSpace(r.Key) && r.NewPrice > 0m && r.NewPrice != r.PreviousPrice)
+            .ToDictionary(r => r.Key, r => r.NewPrice, StringComparer.OrdinalIgnoreCase);
 
         if (priceMap.Count == 0) return 0;
 
@@ -244,16 +573,24 @@ public class SecurityPriceService
             var latest = _analytics.GetLatestSnapshot(vault, account.Id);
             if (latest is null || latest.Positions.Count == 0) continue;
 
-            var hasMatch = latest.Positions.Any(p =>
-                !string.IsNullOrWhiteSpace(p.Isin) && priceMap.ContainsKey(p.Isin.Trim().ToUpperInvariant()));
+            bool Matches(Position p, out decimal newPrice)
+            {
+                var curr = CurrencyService.Normalize(string.IsNullOrWhiteSpace(p.Currency) ? account.Currency : p.Currency);
+                var (_, key, _, _) = ClassifyPosition(p, curr);
+                if (!string.IsNullOrWhiteSpace(key) && priceMap.TryGetValue(key, out newPrice))
+                    return true;
+                newPrice = 0m;
+                return false;
+            }
+
+            var hasMatch = latest.Positions.Any(p => Matches(p, out _));
             if (!hasMatch) continue;
 
             if (createTodaySnapshot && latest.Date < today)
             {
                 var clonedPositions = latest.Positions.Select(p =>
                 {
-                    var key = p.Isin?.Trim().ToUpperInvariant() ?? "";
-                    var newUnitPrice = priceMap.TryGetValue(key, out var np) ? np : p.UnitPrice;
+                    var newUnitPrice = Matches(p, out var np) ? np : p.UnitPrice;
                     return new Position
                     {
                         Symbol = p.Symbol,
@@ -275,7 +612,7 @@ public class SecurityPriceService
                     Date = today,
                     CashBalance = latest.CashBalance,
                     NetCashFlow = 0m,
-                    SourceFileName = "Actualisation cours ISIN",
+                    SourceFileName = "Actualisation marchés (FX/Titres/BTC/Or)",
                     Notes = $"Mise à jour des cours au {today:dd.MM.yyyy}",
                     Positions = clonedPositions
                 });
@@ -284,8 +621,7 @@ public class SecurityPriceService
             {
                 foreach (var p in latest.Positions)
                 {
-                    var key = p.Isin?.Trim().ToUpperInvariant() ?? "";
-                    if (priceMap.TryGetValue(key, out var np))
+                    if (Matches(p, out var np))
                     {
                         p.UnitPrice = np;
                         if (p.Quantity != 0m) p.MarketValueOverride = null;

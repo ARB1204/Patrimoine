@@ -129,6 +129,7 @@ public class AppSettings
     public string Theme { get; set; } = "auto"; // auto, light, dark
     public DateTimeOffset? LastSyncAt { get; set; }
     public string LastSyncFileName { get; set; } = string.Empty;
+    public DateTimeOffset? LastMarketRefreshAt { get; set; }
 }
 
 public class SciExitSimulation

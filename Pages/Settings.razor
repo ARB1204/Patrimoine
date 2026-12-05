@@ -342,16 +342,111 @@
     <AccountTypesEditor />
 </div>
 
-@* --- Taux de change multi-devises --- *@
+@* --- Actualisation unifiée 1-clic : Devises BCE, Titres ISIN, Bitcoin (XBT) & Or (1kg) --- *@
 <div class="card" style="margin-bottom: 18px;">
     <div class="card-title">
-        <span>💱 Taux de change (1 unité en CHF)</span>
+        <span>🌐 Marchés en direct (Devises · Titres ISIN · Bitcoin · Or)</span>
         <div class="btn-row">
-            <button class="btn btn-secondary btn-sm" disabled="@_isRefreshingRates" @onclick="RefreshLiveRates">
-                @(_isRefreshingRates ? "Mise à jour…" : "↻ Actualiser taux BCE")
+            @if (vault.Settings.LastMarketRefreshAt.HasValue)
+            {
+                <span class="badge badge-pos">
+                    MAJ : @vault.Settings.LastMarketRefreshAt.Value.ToLocalTime().ToString("dd.MM.yyyy HH:mm")
+                </span>
+            }
+            <button class="btn btn-primary btn-sm" disabled="@_isRefreshingAllMarkets" @onclick="RefreshAllMarketsSettingsAsync">
+                @(_isRefreshingAllMarkets ? "⏳ Actualisation en cours…" : "↻ Tout actualiser (1 clic)")
             </button>
-            <button class="btn btn-primary btn-sm" @onclick="SaveRates">Sauvegarder les taux</button>
         </div>
+    </div>
+
+    <p style="font-size:13px; color:var(--text-muted); margin-top:0;">
+        Met à jour en un clic les <strong>taux de change BCE</strong>, le <strong>Bitcoin (BTC/XBT)</strong>, l'<strong>Or physique (lingots 1 kg / oz)</strong> et les <strong>titres ISIN</strong> (via Gemini Search si votre clé API est configurée).
+        <strong>Si un cours n'est pas trouvé, son prix précédent est conservé inchangé.</strong>
+    </p>
+
+    <label style="display:flex; align-items:center; gap:8px; font-size:13px; margin-bottom:14px; cursor:pointer;">
+        <input type="checkbox" @bind="_createTodaySnapshotForPrices" />
+        Créer un point d'historique à la date du jour (conserve les relevés précédents intacts)
+    </label>
+
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+        <strong style="font-size:13.5px;">📈 Titres ISIN, Bitcoin &amp; Or (@_isinRows.Count)</strong>
+        @if (_isinRows.Count > 0)
+        {
+            <button class="btn btn-secondary btn-sm" @onclick="SaveIsinPrices">Sauvegarder ajustements cours</button>
+        }
+    </div>
+
+    @if (_isinRows.Count == 0)
+    {
+        <div style="color:var(--text-muted); font-size:13px; padding:6px 0 14px;">
+            Aucune position ISIN, Bitcoin (XBT/BTC) ou Or (1kg/XAU) détectée dans vos comptes actifs.
+        </div>
+    }
+    else
+    {
+        <div class="table-wrap" style="margin-bottom:18px;">
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        <th>Code / Type</th>
+                        <th>Actif</th>
+                        <th>Devise</th>
+                        <th class="num">Cours précédent</th>
+                        <th class="num">Nouveau cours</th>
+                        <th>Statut</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var row in _isinRows)
+                    {
+                        var r = row;
+                        <tr>
+                            <td>
+                                @if (r.Kind == TrackedAssetKind.Bitcoin)
+                                {
+                                    <span class="badge badge-warn">₿ @r.UnitLabel</span>
+                                }
+                                else if (r.Kind == TrackedAssetKind.Gold)
+                                {
+                                    <span class="badge badge-accent">🪙 @r.UnitLabel</span>
+                                }
+                                else
+                                {
+                                    <code style="font-size:12px;">@r.Isin</code>
+                                }
+                            </td>
+                            <td>
+                                <div style="font-weight:600;">@r.Name</div>
+                                <div style="font-size:11.5px; color:var(--text-muted);">
+                                    @(!string.IsNullOrWhiteSpace(r.Symbol) ? $"{r.Symbol} · " : "")au @r.LastDate.ToString("dd.MM.yyyy")
+                                </div>
+                            </td>
+                            <td><span class="badge badge-neutral">@r.Currency</span></td>
+                            <td class="num" style="color:var(--text-muted);">
+                                @DisplayLabels.FormatMoney(r.PreviousPrice, r.Currency)
+                            </td>
+                            <td class="num">
+                                <input class="input num" type="number" step="0.01"
+                                       @bind="r.NewPrice"
+                                       @bind:after="() => OnManualPriceEdited(r)"
+                                       style="width:125px; display:inline-block;" />
+                            </td>
+                            <td>
+                                <span class="badge @(r.Updated ? "badge-pos" : "badge-neutral")">
+                                    @r.Status
+                                </span>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; padding-top:12px; border-top:1px solid var(--border);">
+        <strong style="font-size:13.5px;">💱 Taux de change (1 unité en CHF)</strong>
+        <button class="btn btn-secondary btn-sm" @onclick="SaveRates">Sauvegarder ajustements taux</button>
     </div>
 
     <div class="table-wrap">
@@ -388,94 +483,13 @@
                             </span>
                         </td>
                         <td class="num" style="color:var(--text-muted); font-size:12.5px;">
-                            @rate.UpdatedAt.ToLocalTime().ToString("dd.MM.yyyy")
+                            @rate.UpdatedAt.ToLocalTime().ToString("dd.MM.yyyy HH:mm")
                         </td>
                     </tr>
                 }
             </tbody>
         </table>
     </div>
-</div>
-
-@* --- Actualisation des titres possédant un ISIN --- *@
-<div class="card" style="margin-bottom: 18px;">
-    <div class="card-title">
-        <span>📈 Actualisation des titres (ISIN)</span>
-        <div class="btn-row">
-            <span class="badge badge-neutral">@_isinRows.Count titre@(_isinRows.Count > 1 ? "s" : "")</span>
-            <button class="btn btn-secondary btn-sm" disabled="@(_isRefreshingPrices || _isinRows.Count == 0)" @onclick="RefreshIsinPrices">
-                @(_isRefreshingPrices ? "Recherche des cours…" : "↻ Actualiser les cours (ISIN)")
-            </button>
-            <button class="btn btn-primary btn-sm" disabled="@(_isinRows.Count == 0)" @onclick="SaveIsinPrices">
-                Sauvegarder les cours
-            </button>
-        </div>
-    </div>
-
-    <p style="font-size:13px; color:var(--text-muted); margin-top:0;">
-        Met à jour le dernier cours de marché pour chaque position disposant d'un code <strong>ISIN</strong> (via Google Search / Gemini si une clé API Gemini est configurée, ou par saisie directe).
-        <strong>Si aucun nouveau prix n'est trouvé, le cours précédent est conservé inchangé.</strong>
-    </p>
-
-    <label style="display:flex; align-items:center; gap:8px; font-size:13px; margin-bottom:12px; cursor:pointer;">
-        <input type="checkbox" @bind="_createTodaySnapshotForPrices" />
-        Créer un point d'historique à la date du jour (conserve les relevés précédents intacts)
-    </label>
-
-    @if (_isinRows.Count == 0)
-    {
-        <div style="color:var(--text-muted); font-size:13px; padding:8px 0;">
-            Aucun titre avec code ISIN n'est actuellement présent dans vos comptes actifs.
-        </div>
-    }
-    else
-    {
-        <div class="table-wrap">
-            <table class="data-table">
-                <thead>
-                    <tr>
-                        <th>ISIN</th>
-                        <th>Titre</th>
-                        <th>Devise</th>
-                        <th class="num">Cours précédent</th>
-                        <th class="num">Nouveau cours</th>
-                        <th>Statut</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    @foreach (var row in _isinRows)
-                    {
-                        var r = row;
-                        <tr>
-                            <td><code style="font-size:12px;">@r.Isin</code></td>
-                            <td>
-                                <div style="font-weight:600;">@r.Name</div>
-                                @if (!string.IsNullOrWhiteSpace(r.Symbol))
-                                {
-                                    <div style="font-size:11.5px; color:var(--text-muted);">@r.Symbol · au @r.LastDate.ToString("dd.MM.yyyy")</div>
-                                }
-                            </td>
-                            <td><span class="badge badge-neutral">@r.Currency</span></td>
-                            <td class="num" style="color:var(--text-muted);">
-                                @DisplayLabels.FormatMoney(r.PreviousPrice, r.Currency)
-                            </td>
-                            <td class="num">
-                                <input class="input num" type="number" step="0.0001"
-                                       @bind="r.NewPrice"
-                                       @bind:after="() => OnManualPriceEdited(r)"
-                                       style="width:120px; display:inline-block;" />
-                            </td>
-                            <td>
-                                <span class="badge @(r.Updated ? "badge-pos" : "badge-neutral")">
-                                    @r.Status
-                                </span>
-                            </td>
-                        </tr>
-                    }
-                </tbody>
-            </table>
-        </div>
-    }
 </div>
 
 @* --- Installation PWA iPhone & macOS + Données Démo --- *@
@@ -507,7 +521,6 @@
     private string _syncPassword = string.Empty;
     private bool _includeApiKeyInExport = true;
     private PatrimoineVault? _pendingImport;
-    private bool _isRefreshingRates;
     private string _bannerMessage = string.Empty;
     private bool _bannerIsError;
 
@@ -520,7 +533,6 @@
     private string _pendingExcelFileName = string.Empty;
 
     private List<IsinPriceRow> _isinRows = new();
-    private bool _isRefreshingPrices;
     private bool _createTodaySnapshotForPrices = true;
 
     protected override async Task OnInitializedAsync()
@@ -541,7 +553,8 @@
             AiModel = s.AiModel,
             Theme = s.Theme,
             LastSyncAt = s.LastSyncAt,
-            LastSyncFileName = s.LastSyncFileName
+            LastSyncFileName = s.LastSyncFileName,
+            LastMarketRefreshAt = s.LastMarketRefreshAt
         };
         _rates = VaultState.Vault.ExchangeRates
             .Select(r => new ExchangeRate
@@ -574,17 +587,28 @@
         ShowBanner("Réglages enregistrés localement.", false);
     }
 
-    private async Task RefreshLiveRates()
+    private bool _isRefreshingAllMarkets;
+
+    private async Task RefreshAllMarketsSettingsAsync()
     {
-        _isRefreshingRates = true;
-        var (ok, msg, updated) = await Currency.FetchLiveRatesAsync(_rates);
-        if (ok && updated is not null)
+        _isRefreshingAllMarkets = true;
+        StateHasChanged();
+        try
         {
-            _rates = updated;
-            await VaultState.UpdateExchangeRatesAsync(_rates);
+            var res = await PriceService.RefreshAllMarketsAsync(VaultState.Vault, _createTodaySnapshotForPrices);
+            await VaultState.PersistAsync();
+            SyncLocalCopies();
+            _isinRows = res.Rows;
+            ShowBanner(res.SummaryMessage, false);
         }
-        ShowBanner(msg, !ok);
-        _isRefreshingRates = false;
+        catch (Exception ex)
+        {
+            ShowBanner($"Erreur lors de l'actualisation des marchés : {ex.Message}", true);
+        }
+        finally
+        {
+            _isRefreshingAllMarkets = false;
+        }
     }
 
     private async Task SaveRates()
@@ -604,39 +628,6 @@
         }
         row.Updated = row.NewPrice != row.PreviousPrice;
         row.Status = row.Updated ? "Modifié manuellement" : "Cours actuel";
-    }
-
-    private async Task RefreshIsinPrices()
-    {
-        _isRefreshingPrices = true;
-        StateHasChanged();
-        try
-        {
-            var (updatedCount, msg) = await PriceService.RefreshPricesAsync(_isinRows, VaultState.Vault.Settings);
-            if (updatedCount > 0)
-            {
-                var accountsAffected = PriceService.ApplyPricesToVault(VaultState.Vault, _isinRows, _createTodaySnapshotForPrices);
-                if (accountsAffected > 0)
-                {
-                    await VaultState.PersistAsync();
-                    foreach (var r in _isinRows.Where(x => x.Updated))
-                    {
-                        r.PreviousPrice = r.NewPrice;
-                        r.LastDate = _createTodaySnapshotForPrices ? DateOnly.FromDateTime(DateTime.Today) : r.LastDate;
-                        r.Status = "Enregistré ✓";
-                    }
-                }
-            }
-            ShowBanner(msg, false);
-        }
-        catch (Exception ex)
-        {
-            ShowBanner($"Erreur lors de l'actualisation des cours : {ex.Message}. Cours précédents conservés.", true);
-        }
-        finally
-        {
-            _isRefreshingPrices = false;
-        }
     }
 
     private async Task SaveIsinPrices()

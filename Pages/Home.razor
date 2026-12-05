@@ -2,6 +2,7 @@
 @inject VaultStateService VaultState
 @inject PortfolioAnalyticsService Analytics
 @inject CurrencyService Currency
+@inject SecurityPriceService PriceService
 @inject NavigationManager Nav
 
 <PageTitle>Synthèse — Patrimoine</PageTitle>
@@ -26,11 +27,17 @@
 <div class="page-header">
     <div>
         <h1 class="page-title">Synthèse</h1>
-        <p class="page-subtitle">Vue consolidée multi-devises en @baseCurr · Segmentation par type de compte</p>
+        <p class="page-subtitle">
+            Vue consolidée multi-devises en @baseCurr
+            @if (vault.Settings.LastMarketRefreshAt.HasValue)
+            {
+                <span> · Dernière MAJ marchés : <strong>@vault.Settings.LastMarketRefreshAt.Value.ToLocalTime().ToString("dd.MM.yyyy HH:mm")</strong></span>
+            }
+        </p>
     </div>
     <div class="btn-row">
-        <button class="btn btn-primary" @onclick='() => Nav.NavigateTo("scanner")'>
-            📷 Scanner un relevé
+        <button class="btn btn-primary" disabled="@_isRefreshingMarkets" @onclick="RefreshMarketsFromHomeAsync" title="Actualiser en 1 clic : Devises BCE, Titres ISIN, Bitcoin (XBT) et Or (1kg)">
+            @(_isRefreshingMarkets ? "⏳ Actualisation…" : "↻ Actualiser marchés")
         </button>
         <button class="btn btn-secondary" @onclick='() => Nav.NavigateTo("rapport")'>
             📄 Bilan PDF
@@ -40,6 +47,14 @@
         </button>
     </div>
 </div>
+
+@if (!string.IsNullOrWhiteSpace(_refreshBanner))
+{
+    <div class="alert alert-success" style="margin-bottom:14px; display:flex; justify-content:space-between; align-items:center; gap:10px;">
+        <span>@_refreshBanner</span>
+        <button type="button" class="btn btn-secondary btn-sm" @onclick="() => _refreshBanner = null">✕</button>
+    </div>
+}
 
 <div class="grid-kpi">
     <div class="kpi-card hero">
@@ -234,6 +249,30 @@
 </div>
 
 @code {
+    private bool _isRefreshingMarkets;
+    private string? _refreshBanner;
+
+    private async Task RefreshMarketsFromHomeAsync()
+    {
+        _isRefreshingMarkets = true;
+        _refreshBanner = null;
+        StateHasChanged();
+        try
+        {
+            var res = await PriceService.RefreshAllMarketsAsync(VaultState.Vault, createTodaySnapshot: true);
+            await VaultState.PersistAsync();
+            _refreshBanner = res.SummaryMessage;
+        }
+        catch (Exception ex)
+        {
+            _refreshBanner = $"Erreur actualisation : {ex.Message}";
+        }
+        finally
+        {
+            _isRefreshingMarkets = false;
+        }
+    }
+
     private sealed record HoldingRow(string Symbol, string Isin, string Name, AssetClass AssetClass, string Currency, decimal Quantity, decimal ValueBase);
 
     private List<HoldingRow> GetConsolidatedHoldings(PatrimoineVault vault, string baseCurr)

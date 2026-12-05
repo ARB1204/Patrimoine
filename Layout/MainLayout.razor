@@ -1,6 +1,7 @@
 ﻿@inherits LayoutComponentBase
 @inject VaultStateService VaultState
 @inject PortfolioAnalyticsService Analytics
+@inject SecurityPriceService PriceService
 @inject AppLockService AppLock
 @implements IDisposable
 
@@ -89,6 +90,18 @@ else
                     <span class="nav-icon">⚙️</span> Réglages & Sync
                 </NavLink>
             </nav>
+
+            <div style="margin-bottom:8px;">
+                <button class="btn btn-primary btn-sm" style="width:100%;" disabled="@(_quickSyncBusy || _marketRefreshBusy)" @onclick="RefreshAllMarketsSidebarAsync" title="Actualiser en 1 clic : Devises BCE, Titres ISIN, Bitcoin (XBT) et Or (1kg)">
+                    @(_marketRefreshBusy ? "⏳ Actualisation marchés…" : "↻ Actualiser marchés")
+                </button>
+                @if (VaultState.IsLoaded && VaultState.Vault.Settings.LastMarketRefreshAt.HasValue)
+                {
+                    <div style="font-size:10.5px; color:var(--text-muted); text-align:center; margin-top:3px;">
+                        MAJ : @VaultState.Vault.Settings.LastMarketRefreshAt.Value.ToLocalTime().ToString("dd.MM.yyyy HH:mm")
+                    </div>
+                }
+            </div>
 
             <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-bottom:8px;">
                 <button class="btn btn-secondary btn-sm" style="padding:7px 6px; font-size:11.5px;" disabled="@_quickSyncBusy" @onclick="QuickExportAsync" title="Export chiffré 1-clic vers iCloud Drive (PatBac_yyyyMMddHHmmss.bin)">
@@ -201,8 +214,32 @@ else
     private bool _revealSidebarWealth;
     private CancellationTokenSource? _revealCts;
     private bool _quickSyncBusy;
+    private bool _marketRefreshBusy;
     private string? _quickSyncMessage;
     private bool _quickSyncIsError;
+
+    private async Task RefreshAllMarketsSidebarAsync()
+    {
+        _marketRefreshBusy = true;
+        _quickSyncMessage = null;
+        StateHasChanged();
+        try
+        {
+            var res = await PriceService.RefreshAllMarketsAsync(VaultState.Vault, createTodaySnapshot: true);
+            await VaultState.PersistAsync();
+            _quickSyncIsError = false;
+            _quickSyncMessage = res.SummaryMessage;
+        }
+        catch (Exception ex)
+        {
+            _quickSyncIsError = true;
+            _quickSyncMessage = $"Erreur lors de l'actualisation des marchés : {ex.Message}";
+        }
+        finally
+        {
+            _marketRefreshBusy = false;
+        }
+    }
 
     private async Task QuickExportAsync()
     {
