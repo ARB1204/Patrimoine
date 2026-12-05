@@ -114,104 +114,60 @@
 </div>
 
 <div class="grid-2">
-    @* --- Synchronisation chiffrée iCloud Drive --- *@
+    @* --- Synchronisation chiffrée iCloud Drive (1-clic) --- *@
     <div class="card">
         <div class="card-title">
             <span>☁️ Synchro chiffrée iCloud Drive</span>
             <span class="badge badge-pos">AES-256-GCM</span>
         </div>
-        <p style="font-size:13px; color:var(--text-muted); margin-top:0;">
-            Vos données restent 100 % locales sur votre appareil. Pour synchroniser entre votre <strong>iPhone</strong> et votre <strong>Mac</strong> sans serveur,
-            exportez votre coffre chiffré (<code>PATjjmmaaaahhmmss.bin</code>) dans votre dossier <strong>iCloud Drive</strong>, puis ouvrez-le sur l'autre appareil.
-        </p>
 
-        <div style="background:var(--surface-2); border:1px solid var(--border); border-radius:10px; padding:12px; margin-bottom:14px;">
-            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:6px;">
-                <span style="font-size:12.5px; font-weight:700;">⚡ Raccourci 1-clic iCloud Drive (<code>PatBac_yyyyMMddHHmmss.bin</code>)</span>
-                @if (_hasQuickPassphrase)
-                {
-                    <span class="badge badge-pos">✓ Passphrase mémorisée (locale)</span>
-                }
-                else
-                {
-                    <span class="badge badge-neutral">Passphrase à définir</span>
-                }
-            </div>
-            <div style="font-size:12px; color:var(--text-muted); margin-bottom:10px;">
-                Export &amp; import complet chiffré AES-256-GCM en un clic. La passphrase est stockée <strong>uniquement en local sur cet appareil</strong> (jamais dans le code ni sur GitHub).
-            </div>
-            <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:10px;">
-                <input class="input" type="password" style="flex:1; min-width:180px;" @bind="_quickPassphrase" placeholder="Passphrase secrète pour le 1-clic" />
-                <button class="btn btn-secondary btn-sm" type="button" @onclick="SaveQuickPassphraseAsync">
-                    💾 Mémoriser sur cet appareil
-                </button>
-                @if (_hasQuickPassphrase)
-                {
-                    <button class="btn btn-secondary btn-sm" type="button" @onclick="ClearQuickPassphraseAsync" title="Oublier la passphrase sur cet appareil">
-                        ✕ Oublier
-                    </button>
-                }
-            </div>
-            <div class="btn-row">
-                <button class="btn btn-primary btn-sm" disabled="@(_quickSyncBusy || !_hasQuickPassphrase)" @onclick="QuickExportICloudAsync">
-                    ☁️↑ Export complet 1-clic
-                </button>
-                <button class="btn btn-secondary btn-sm" disabled="@(_quickSyncBusy || !_hasQuickPassphrase)" @onclick="QuickImportICloudAsync">
-                    ☁️↓ Import complet 1-clic
-                </button>
-                <button class="btn btn-secondary btn-sm" disabled="@_quickSyncBusy" @onclick="PickICloudFolderAsync" title="Mémoriser le répertoire iCloud Drive sur macOS (Chrome/Edge/Arc)">
-                    📁 Dossier iCloud
-                </button>
-            </div>
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
+            <span style="font-size:12.5px; font-weight:700;">⚡ Raccourci 1-clic (<code>PatBac_yyyyMMddHHmmss.bin</code>)</span>
+            @if (_hasQuickPassphrase)
+            {
+                <span class="badge badge-pos">✓ Passphrase mémorisée (locale)</span>
+            }
+            else
+            {
+                <span class="badge badge-neutral">Passphrase à définir</span>
+            }
         </div>
+        <p style="font-size:12.5px; color:var(--text-muted); margin-top:0; margin-bottom:10px;">
+            Export &amp; import complet chiffré AES-256-GCM en un clic entre votre <strong>Mac</strong> et votre <strong>iPhone</strong> via iCloud Drive.
+            La passphrase est stockée <strong>uniquement en local sur cet appareil</strong> (jamais dans le code ni sur GitHub).
+        </p>
 
         @if (vault.Settings.LastSyncAt.HasValue)
         {
-            <div style="font-size:12px; color:var(--text-muted); margin-bottom:12px;">
-                Dernière synchro : @vault.Settings.LastSyncAt.Value.ToLocalTime().ToString("dd.MM.yyyy HH:mm")
+            <div style="font-size:12px; color:var(--text-muted); margin-bottom:10px;">
+                Dernière synchro : <strong>@vault.Settings.LastSyncAt.Value.ToLocalTime().ToString("dd.MM.yyyy HH:mm")</strong>
                 @(!string.IsNullOrWhiteSpace(vault.Settings.LastSyncFileName) ? $" ({vault.Settings.LastSyncFileName})" : "")
             </div>
         }
 
-        <div class="field" style="margin-bottom:10px;">
-            <label>Mot de passe du coffre (chiffrement / déchiffrement)</label>
-            <input class="input" type="password" @bind="_syncPassword" placeholder="Choisissez une phrase secrète forte" />
-        </div>
-
-        <label style="display:flex; align-items:center; gap:8px; font-size:13px; margin-bottom:14px; cursor:pointer;">
-            <input type="checkbox" @bind="_includeApiKeyInExport" />
-            Inclure la clé API IA dans le fichier chiffré
-        </label>
-
-        <div class="btn-row" style="margin-bottom:16px;">
-            <button class="btn btn-primary" disabled="@string.IsNullOrWhiteSpace(_syncPassword)" @onclick="() => ExportVault(true)">
-                ↑ Exporter vers iCloud Drive (Partager)
+        <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:12px;">
+            <input class="input" type="password" style="flex:1; min-width:180px;" @bind="_quickPassphrase" placeholder="Passphrase secrète pour le 1-clic" />
+            <button class="btn btn-secondary btn-sm" type="button" @onclick="SaveQuickPassphraseAsync">
+                💾 Mémoriser sur cet appareil
             </button>
-            <button class="btn btn-secondary" disabled="@string.IsNullOrWhiteSpace(_syncPassword)" @onclick="() => ExportVault(false)">
-                ↓ Télécharger PAT….bin
+            @if (_hasQuickPassphrase)
+            {
+                <button class="btn btn-secondary btn-sm" type="button" @onclick="ClearQuickPassphraseAsync" title="Oublier la passphrase sur cet appareil">
+                    ✕ Oublier
+                </button>
+            }
+        </div>
+        <div class="btn-row">
+            <button class="btn btn-primary" disabled="@(_quickSyncBusy || !_hasQuickPassphrase)" @onclick="QuickExportICloudAsync">
+                ☁️↑ Export complet 1-clic
+            </button>
+            <button class="btn btn-secondary" disabled="@(_quickSyncBusy || !_hasQuickPassphrase)" @onclick="QuickImportICloudAsync">
+                ☁️↓ Import complet 1-clic
+            </button>
+            <button class="btn btn-secondary" disabled="@_quickSyncBusy" @onclick="PickICloudFolderAsync" title="Mémoriser le répertoire iCloud Drive sur macOS (Chrome/Edge/Arc)">
+                📁 Dossier iCloud
             </button>
         </div>
-
-        <div style="padding-top:12px; border-top:1px solid var(--border);">
-            <div style="font-size:12.5px; font-weight:600; margin-bottom:8px;">Importer un coffre depuis iCloud Drive</div>
-            <label class="btn btn-secondary file-btn">
-                📂 Ouvrir un fichier PAT….bin
-                <InputFile OnChange="HandleImportFile" accept=".bin,.patrimoine,.json,application/octet-stream" />
-            </label>
-        </div>
-
-        @if (_pendingImport is not null)
-        {
-            <div class="alert alert-info" style="margin-top:12px;">
-                <strong>Coffre déchiffré prêt à importer :</strong><br />
-                @_pendingImport.Institutions.Count établissements · @_pendingImport.Accounts.Count comptes · @_pendingImport.Snapshots.Count relevés
-                (mis à jour le @_pendingImport.UpdatedAt.ToLocalTime().ToString("dd.MM.yyyy HH:mm")).
-                <div class="btn-row" style="margin-top:10px;">
-                    <button class="btn btn-primary btn-sm" @onclick="ConfirmImport">Remplacer mes données locales</button>
-                    <button class="btn btn-secondary btn-sm" @onclick="() => _pendingImport = null">Annuler</button>
-                </div>
-            </div>
-        }
     </div>
 
     @* --- IA Vision & Apparence --- *@
@@ -285,9 +241,6 @@
     <div class="btn-row" style="margin-bottom:14px;">
         <button class="btn btn-primary" @onclick="() => ExportExcel(false)">
             ↓ Exporter tout en Excel (.xlsx)
-        </button>
-        <button class="btn btn-secondary" @onclick="() => ExportExcel(true)">
-            ↑ Partager Excel (iPhone / iCloud)
         </button>
         <label class="btn btn-secondary file-btn">
             📂 Importer un fichier Excel (.xlsx)
@@ -518,9 +471,6 @@
 @code {
     private AppSettings _settings = new();
     private List<ExchangeRate> _rates = new();
-    private string _syncPassword = string.Empty;
-    private bool _includeApiKeyInExport = true;
-    private PatrimoineVault? _pendingImport;
     private string _bannerMessage = string.Empty;
     private bool _bannerIsError;
 
@@ -710,53 +660,6 @@
         {
             _quickSyncBusy = false;
         }
-    }
-
-    private async Task ExportVault(bool preferShare)
-    {
-        try
-        {
-            var res = await VaultState.ExportEncryptedVaultAsync(_syncPassword, _includeApiKeyInExport, preferShare);
-            if (res == "cancelled") return;
-            ShowBanner("Coffre chiffré AES-256-GCM exporté avec succès. Enregistrez-le dans votre dossier iCloud Drive.", false);
-        }
-        catch (Exception ex)
-        {
-            ShowBanner($"Erreur d'export : {ex.Message}", true);
-        }
-    }
-
-    private async Task HandleImportFile(InputFileChangeEventArgs e)
-    {
-        var file = e.File;
-        if (file is null) return;
-        if (string.IsNullOrWhiteSpace(_syncPassword))
-        {
-            ShowBanner("Veuillez d'abord saisir le mot de passe du coffre ci-dessus avant de sélectionner le fichier.", true);
-            return;
-        }
-
-        try
-        {
-            using var reader = new StreamReader(file.OpenReadStream(maxAllowedSize: 20 * 1024 * 1024));
-            var content = await reader.ReadToEndAsync();
-            _pendingImport = await VaultState.DecryptVaultPreviewAsync(content, _syncPassword);
-            ShowBanner("Fichier déchiffré avec succès. Vérifiez le résumé puis confirmez l'import.", false);
-        }
-        catch (Exception ex)
-        {
-            _pendingImport = null;
-            ShowBanner($"Impossible de déchiffrer le coffre : {ex.Message}", true);
-        }
-    }
-
-    private async Task ConfirmImport()
-    {
-        if (_pendingImport is null) return;
-        await VaultState.ImportVaultAsync(_pendingImport);
-        _pendingImport = null;
-        SyncLocalCopies();
-        ShowBanner("Coffre importé et synchronisé avec succès !", false);
     }
 
     private async Task LoadDemo()
