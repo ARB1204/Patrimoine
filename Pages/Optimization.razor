@@ -1,0 +1,290 @@
+@page "/optimisation"
+@inject VaultStateService VaultState
+@inject OptimizationAdvisorService Advisor
+@inject NavigationManager Nav
+
+<PageTitle>Optimisation &amp; Conseils — Patrimoine</PageTitle>
+
+@{
+    var vault = VaultState.Vault;
+    var report = Advisor.Analyze(vault, _inputs);
+    var filteredRecs = _categoryFilter == "Tous"
+        ? report.Recommendations
+        : report.Recommendations.Where(r => r.Category == _categoryFilter).ToList();
+}
+
+<div class="page-header">
+    <div>
+        <h1 class="page-title">Optimisation &amp; Conseils</h1>
+        <p class="page-subtitle">Analyse locale 100 % privée de vos placements, stratégies de sortie SCI et optimisations fiscales Genève</p>
+    </div>
+    <div class="btn-row">
+        <button class="btn btn-primary" disabled="@_isGeneratingAi" @onclick="() => GenerateAiPlanAsync(report)">
+            @(_isGeneratingAi ? "⏳ Génération plan IA…" : "✨ Plan d'action IA (anonymisé)")
+        </button>
+    </div>
+</div>
+
+<!-- 4 KPI Cards -->
+<div class="grid-kpi">
+    <div class="kpi-card hero">
+        <div class="kpi-label">Score patrimonial &amp; fiscal</div>
+        <div class="kpi-value">@report.HealthScore / 100</div>
+        <div class="kpi-sub">@report.Recommendations.Count pistes analysées sur vos données réelles</div>
+    </div>
+    <div class="kpi-card">
+        <div class="kpi-label">Gain / Économie potentiel(le)</div>
+        <div class="kpi-value pos">+@DisplayLabels.FormatMoney(report.TotalPotentialAnnualGainChf, "CHF")</div>
+        <div class="kpi-sub">Impact estimé cumulé (placements + fiscalité GE)</div>
+    </div>
+    <div class="kpi-card">
+        <div class="kpi-label">Taux marginal GE (ICC + IFD)</div>
+        <div class="kpi-value" style="color:var(--orange);">@report.MarginalTaxRatePercent.ToString("0.0")%</div>
+        <div class="kpi-sub">Rachat LPP @DisplayLabels.FormatCompactMoney(_inputs.LppBuybackTestChf, "CHF") → -@DisplayLabels.FormatCompactMoney(report.LppImmediateTaxSavingsChf, "CHF")</div>
+    </div>
+    <div class="kpi-card">
+        <div class="kpi-label">Sortie SCI : Point mort décote</div>
+        <div class="kpi-value">@report.SciComparison.BreakEvenDiscountPercent.ToString("0.1")%</div>
+        <div class="kpi-sub">
+            @(report.SciComparison.ShareSaleIsBetter ? "Cession parts gagnante ✓" : "Vente bien gagnante ✓")
+            (à @_inputs.SciShareSaleDiscountPercent.ToString("0.#")% décote)
+        </div>
+    </div>
+</div>
+
+<!-- Interactive Simulation Levers -->
+<div class="card" style="margin-bottom:18px;">
+    <div class="card-title">
+        <span>🎛️ Paramètres d'analyse rapide</span>
+        <span class="badge badge-neutral">Recalcul instantané</span>
+    </div>
+    <div class="form-grid">
+        <div class="field">
+            <label>Matelas de sécurité cash (mois)</label>
+            <input class="input" type="number" min="1" max="24" @bind="_inputs.SafetyBufferMonths" @bind:event="oninput" />
+        </div>
+        <div class="field">
+            <label>Rendement cible sur cash excédentaire (%/an)</label>
+            <input class="input" type="number" step="0.25" min="0" max="12" @bind="_inputs.CashOpportunityReturnPercent" @bind:event="oninput" />
+        </div>
+        <div class="field">
+            <label>Test rachat LPP 2e pilier (CHF)</label>
+            <input class="input" type="number" step="5000" min="0" @bind="_inputs.LppBuybackTestChf" @bind:event="oninput" />
+        </div>
+        <div class="field">
+            <label>Décote acheteur cession parts SCI (%)</label>
+            <input class="input" type="number" step="1" min="0" max="40" @bind="_inputs.SciShareSaleDiscountPercent" @bind:event="oninput" />
+        </div>
+    </div>
+</div>
+
+<!-- Category Filter & Prioritized Recommendations -->
+<div class="card" style="margin-bottom:18px;">
+    <div class="card-title" style="flex-wrap:wrap;">
+        <span>💡 Recommandations priorisées (@filteredRecs.Count)</span>
+        <div class="segmented" style="width:fit-content;">
+            @foreach (var cat in new[] { "Tous", "Placements", "SCI", "Fiscalité GE", "Héritage" })
+            {
+                var c = cat;
+                <button type="button" class="@(_categoryFilter == c ? "active" : "")" @onclick="() => _categoryFilter = c">@c</button>
+            }
+        </div>
+    </div>
+
+    @if (filteredRecs.Count == 0)
+    {
+        <div style="font-size:13px; color:var(--text-muted); padding:8px 0;">
+            Aucune alerte dans cette catégorie — votre structure est déjà bien équilibrée.
+        </div>
+    }
+    else
+    {
+        <div style="display:flex; flex-direction:column; gap:10px;">
+            @foreach (var rec in filteredRecs)
+            {
+                var borderCol = rec.Severity switch
+                {
+                    "high" => "var(--red)",
+                    "medium" => "var(--orange)",
+                    "good" => "var(--green)",
+                    _ => "var(--accent)"
+                };
+                var badgeClass = rec.Severity switch
+                {
+                    "high" => "badge-neg",
+                    "medium" => "badge-warn",
+                    "good" => "badge-pos",
+                    _ => "badge-accent"
+                };
+                var severityLabel = rec.Severity switch
+                {
+                    "high" => "Priorité haute",
+                    "medium" => "À optimiser",
+                    "good" => "Point fort",
+                    _ => "Piste"
+                };
+
+                <div style="background:var(--surface-2); border:1px solid var(--border); border-left:4px solid @borderCol; border-radius:12px; padding:12px 14px;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:5px;">
+                        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                            <span class="badge @badgeClass">@severityLabel</span>
+                            <span class="badge badge-neutral">@rec.Category</span>
+                            <strong style="font-size:14px;">@rec.Title</strong>
+                        </div>
+                        @if (rec.EstimatedAnnualImpactChf > 0m)
+                        {
+                            <span class="badge badge-pos">+@DisplayLabels.FormatCompactMoney(rec.EstimatedAnnualImpactChf, "CHF")</span>
+                        }
+                    </div>
+                    <p style="margin:0 0 8px; font-size:13px; color:var(--text-muted); line-height:1.5;">@rec.Detail</p>
+                    <button type="button" class="btn btn-secondary btn-sm" @onclick="() => Nav.NavigateTo(rec.ActionLink)">
+                        @rec.ActionLabel →
+                    </button>
+                </div>
+            }
+        </div>
+    }
+</div>
+
+<!-- Side-by-Side Comparators: SCI Exit Strategies & Geneva Municipalities -->
+<div class="grid-2" style="margin-bottom:18px;">
+    <!-- SCI Exit Strategy Comparator -->
+    <div class="card">
+        <div class="card-title">
+            <span>🏛️ Comparateur de sortie SCI (EUR)</span>
+            <span class="badge @(report.SciComparison.ShareSaleIsBetter ? "badge-pos" : "badge-accent")">
+                Point mort : @report.SciComparison.BreakEvenDiscountPercent.ToString("0.1")%
+            </span>
+        </div>
+        <div class="table-wrap">
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        <th>Scénario</th>
+                        <th class="num">Net FR (€)</th>
+                        <th class="num">Net CH (€)</th>
+                        <th class="num">Net Total (€)</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr style="@(!report.SciComparison.ShareSaleIsBetter ? "background:var(--green-soft); font-weight:700;" : "")">
+                        <td>1. Vente du bien + dissolution</td>
+                        <td class="num">@DisplayLabels.FormatMoney(report.SciComparison.AssetSaleNetFrEur, "EUR")</td>
+                        <td class="num">@DisplayLabels.FormatMoney(report.SciComparison.AssetSaleNetChEur, "EUR")</td>
+                        <td class="num">@DisplayLabels.FormatMoney(report.SciComparison.AssetSaleNetTotalEur, "EUR")</td>
+                    </tr>
+                    <tr style="@(report.SciComparison.ShareSaleIsBetter ? "background:var(--green-soft); font-weight:700;" : "")">
+                        <td>2. Cession parts (décote @_inputs.SciShareSaleDiscountPercent.ToString("0.#")%)</td>
+                        <td class="num">@DisplayLabels.FormatMoney(report.SciComparison.ShareSaleNetFrEur, "EUR")</td>
+                        <td class="num">@DisplayLabels.FormatMoney(report.SciComparison.ShareSaleNetChEur, "EUR")</td>
+                        <td class="num">@DisplayLabels.FormatMoney(report.SciComparison.ShareSaleNetTotalEur, "EUR")</td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+        <div style="font-size:12px; color:var(--text-muted); margin-top:10px; line-height:1.5;">
+            <strong>CCA remboursables à 0 % d'impôt :</strong> @DisplayLabels.FormatMoney(report.SciComparison.CcaTaxFreeEur, "EUR") ·
+            <strong>Impôts totaux (scénario 1) :</strong> @DisplayLabels.FormatMoney(report.SciComparison.AssetSaleTotalTaxEur, "EUR").<br />
+            <em>Règle clé :</em> la cession des parts (avec prélèvement Art. 244 bis A CGI sur SCI immobilière) reste supérieure tant que la décote demandée par l'acheteur reste inférieure à <strong>@report.SciComparison.BreakEvenDiscountPercent.ToString("0.1")%</strong>.
+        </div>
+    </div>
+
+    <!-- Geneva Municipality Tax Comparator -->
+    <div class="card">
+        <div class="card-title">
+            <span>⚖️ Comparateur communes Genève (ICC + IFD)</span>
+            <span class="badge badge-neutral">@vault.GenevaTax.Municipality</span>
+        </div>
+        <div class="table-wrap">
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        <th>Commune</th>
+                        <th class="num">Centimes</th>
+                        <th class="num">Impôt / an</th>
+                        <th class="num">Écart / an</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var m in report.MunicipalityComparison)
+                    {
+                        <tr style="@(m.IsCurrent ? "background:var(--accent-soft); font-weight:700;" : "")">
+                            <td>@m.Name @(m.IsCurrent ? "(actuelle)" : "")</td>
+                            <td class="num">@m.Centimes.ToString("0.#")</td>
+                            <td class="num">@DisplayLabels.FormatMoney(m.TotalTaxChf, "CHF")</td>
+                            <td class="num @(m.AnnualSavingsVsCurrentChf > 0m ? "pos" : m.AnnualSavingsVsCurrentChf < 0m ? "neg" : "")">
+                                @if (m.IsCurrent)
+                                {
+                                    <span>—</span>
+                                }
+                                else if (m.AnnualSavingsVsCurrentChf > 0m)
+                                {
+                                    <span>-@DisplayLabels.FormatMoney(m.AnnualSavingsVsCurrentChf, "CHF")</span>
+                                }
+                                else
+                                {
+                                    <span>+@DisplayLabels.FormatMoney(Math.Abs(m.AnnualSavingsVsCurrentChf), "CHF")</span>
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+
+<!-- Option 2: On-Demand Anonymized Gemini AI 12–36 Month Action Plan -->
+<div class="card">
+    <div class="card-title">
+        <span>✨ Plan d'action personnalisé IA (12–36 mois · Anonymisé)</span>
+        <button class="btn btn-primary btn-sm" disabled="@_isGeneratingAi" @onclick="() => GenerateAiPlanAsync(report)">
+            @(_isGeneratingAi ? "⏳ Analyse en cours…" : "✨ Générer / Actualiser")
+        </button>
+    </div>
+    <p style="font-size:12.5px; color:var(--text-muted); margin-top:0;">
+        Optionnel et déclenché uniquement sur clic : envoie à <strong>Gemini</strong> uniquement des <strong>agrégats anonymisés</strong> (montants arrondis, taux marginal, ratios et écarts SCI — <em>aucun nom de banque, aucun IBAN, aucun nom personnel</em>).
+    </p>
+
+    @if (!string.IsNullOrWhiteSpace(_aiError))
+    {
+        <div class="alert alert-error">@_aiError</div>
+    }
+    else if (!string.IsNullOrWhiteSpace(_aiPlanText))
+    {
+        <div style="background:var(--surface-2); border:1px solid var(--border); border-radius:12px; padding:14px 16px; white-space:pre-wrap; font-size:13.5px; line-height:1.6;">
+            @_aiPlanText
+        </div>
+    }
+    else
+    {
+        <div style="font-size:13px; color:var(--text-muted); padding:6px 0;">
+            Cliquez sur <strong>« ✨ Générer / Actualiser »</strong> pour obtenir un calendrier d'exécution priorisé (0–6 mois, 6–18 mois, 18–36 mois) croisant vos placements, la sortie de la SCI, vos rachats LPP et la fiscalité genevoise.
+        </div>
+    }
+</div>
+
+@code {
+    private readonly OptimizationInputs _inputs = new();
+    private string _categoryFilter = "Tous";
+    private bool _isGeneratingAi;
+    private string? _aiPlanText;
+    private string? _aiError;
+
+    private async Task GenerateAiPlanAsync(OptimizationReport report)
+    {
+        _isGeneratingAi = true;
+        _aiError = null;
+        StateHasChanged();
+        try
+        {
+            var (ok, text) = await Advisor.GenerateAiActionPlanAsync(VaultState.Vault, report);
+            if (ok) _aiPlanText = text;
+            else _aiError = text;
+        }
+        finally
+        {
+            _isGeneratingAi = false;
+        }
+    }
+}

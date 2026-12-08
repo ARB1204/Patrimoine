@@ -100,6 +100,9 @@ else
                     <NavLink class="nav-item" href="impots-geneve" title="Impôts">
                         <span class="nav-icon">⚖️</span><span class="nav-label">Impôts</span>
                     </NavLink>
+                    <NavLink class="nav-item" href="optimisation" title="Optimisation & Conseils">
+                        <span class="nav-icon">💡</span><span class="nav-label">Optimisation</span>
+                    </NavLink>
                 }
 
                 @if (!_sidebarCollapsed)
@@ -261,6 +264,9 @@ else
                         <button type="button" class="mobile-sheet-tile" @onclick='() => NavigateAndClose("hypotheques")'>
                             <span class="tile-icon">🏠</span><span>Hypothèques</span>
                         </button>
+                        <button type="button" class="mobile-sheet-tile" @onclick='() => NavigateAndClose("optimisation")'>
+                            <span class="tile-icon">💡</span><span>Optimisation</span>
+                        </button>
                     </div>
                 }
                 else if (_activeMobileSheet == "more")
@@ -337,7 +343,7 @@ else
 
     private string CurrentPath => Nav.ToBaseRelativePath(Nav.Uri).Split('?', '#')[0].Trim('/').ToLowerInvariant();
 
-    private bool IsSimulatorRoute() => CurrentPath is "sci-exit" or "prevoyance-exit" or "projection" or "heritage" or "impots-geneve" or "hypotheques";
+    private bool IsSimulatorRoute() => CurrentPath is "sci-exit" or "prevoyance-exit" or "projection" or "heritage" or "impots-geneve" or "hypotheques" or "optimisation";
     private bool IsMoreRoute() => CurrentPath is "performance" or "rapport" or "reglages";
 
     private string GetCurrentPageTitle() => CurrentPath switch
@@ -350,6 +356,7 @@ else
         "projection" => "Projection",
         "heritage" => "Héritage",
         "impots-geneve" => "Impôts",
+        "optimisation" => "Optimisation",
         "performance" => "Performance",
         "rapport" => "Bilan PDF",
         "scanner" => "Scanner",

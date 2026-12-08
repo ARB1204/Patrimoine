@@ -16,5 +16,6 @@ builder.Services.AddScoped<AppLockService>();
 builder.Services.AddScoped<ExcelVaultService>();
 builder.Services.AddScoped<SecurityPriceService>();
 builder.Services.AddScoped<GenevaTaxService>();
+builder.Services.AddScoped<OptimizationAdvisorService>();
 
 await builder.Build().RunAsync();
