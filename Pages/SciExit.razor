@@ -4,7 +4,7 @@
 @inject CurrencyService Currency
 @implements IDisposable
 
-<PageTitle>SCI Exit — Simulation Fiscale IS (FR / CH)</PageTitle>
+<PageTitle>SCI — Simulation Fiscale IS (FR / CH)</PageTitle>
 
 @{
     var vault = VaultState.Vault;
@@ -89,7 +89,7 @@
 
 <div class="page-header">
     <div>
-        <h1 class="page-title">SCI Exit (IS France)</h1>
+        <h1 class="page-title">SCI (IS France)</h1>
         <p class="page-subtitle">Simulation de cession d'un bien immobilier en France par une SCI à l'IS et dissolution (Associé France &amp; Associé Suisse)</p>
     </div>
     <div class="btn-row">
@@ -444,7 +444,7 @@
         _autoSaveCts?.Cancel();
         VaultState.Vault.SciExit = _sim;
         await VaultState.PersistAsync();
-        _statusMsg = "Simulation SCI Exit enregistrée dans votre coffre local.";
+        _statusMsg = "Simulation SCI enregistrée dans votre coffre local.";
     }
 
     public void Dispose()

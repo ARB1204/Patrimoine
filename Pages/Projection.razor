@@ -97,7 +97,7 @@
 <div class="page-header">
     <div>
         <h1 class="page-title">Projection patrimoniale</h1>
-        <p class="page-subtitle">Trajectoire consolidée sur @(Math.Max(1, p.EndAge - p.CurrentAge)) ans reliant vos comptes actuels, Hypothèques, SCI Exit et Prévoyance Exit</p>
+        <p class="page-subtitle">Trajectoire consolidée sur @(Math.Max(1, p.EndAge - p.CurrentAge)) ans reliant vos comptes actuels, Hypothèques, SCI et Prévoyance</p>
     </div>
     <div class="btn-row">
         <button class="btn btn-primary" @onclick="SaveProjection">💾 Enregistrer</button>
@@ -355,12 +355,12 @@
     </div>
 
     <div class="card">
-        <div class="card-title">🔗 Événements reliés (SCI Exit &amp; Prévoyance Exit)</div>
+        <div class="card-title">🔗 Événements reliés (SCI &amp; Prévoyance)</div>
 
         <div style="background:var(--surface-2); padding:12px 14px; border-radius:12px; margin-bottom:12px; border:1px solid var(--border);">
             <label style="display:flex; align-items:center; gap:8px; font-weight:600; font-size:13.5px; cursor:pointer; margin-bottom:10px;">
                 <input type="checkbox" @bind="p.IncludeSciExit" />
-                🏛️ Intégrer la sortie SCI Exit (+@DisplayLabels.FormatMoney(sciExitNetBase, baseCurr))
+                🏛️ Intégrer la sortie SCI (+@DisplayLabels.FormatMoney(sciExitNetBase, baseCurr))
             </label>
             @if (p.IncludeSciExit)
             {
@@ -384,7 +384,7 @@
         <div style="background:var(--surface-2); padding:12px 14px; border-radius:12px; border:1px solid var(--border);">
             <label style="display:flex; align-items:center; gap:8px; font-weight:600; font-size:13.5px; cursor:pointer; margin-bottom:10px;">
                 <input type="checkbox" @bind="p.IncludePrevoyanceExit" />
-                🛡️ Intégrer Prévoyance Exit à @p.RetirementAge ans
+                🛡️ Intégrer Prévoyance à @p.RetirementAge ans
             </label>
 
             <div class="field" style="margin-bottom:8px;">
@@ -625,7 +625,7 @@
                 if (p.IncludeSciExit && year == p.SciExitYear)
                 {
                     fin += sciExitNetBase;
-                    events.Add("🏛️ SCI Exit");
+                    events.Add("🏛️ Vente SCI");
                 }
 
                 if (p.IncludePrevoyanceExit && age == p.RetirementAge)
@@ -664,7 +664,7 @@
                 if (p.IncludeSciExit && year == p.SciExitYear)
                 {
                     fin += sciExitNetBase;
-                    events.Add("🏛️ SCI Exit");
+                    events.Add("🏛️ Vente SCI");
                 }
                 if (p.IncludePrevoyanceExit && age == p.RetirementAge)
                 {

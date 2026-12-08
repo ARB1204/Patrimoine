@@ -4,7 +4,7 @@
 @inject PortfolioAnalyticsService Analytics
 @inject CurrencyService Currency
 
-<PageTitle>Prévoyance Exit — Simulation 2e Pilier (Genève)</PageTitle>
+<PageTitle>Prévoyance — Simulation 2e Pilier (Genève)</PageTitle>
 
 @{
     var s = _sim;
@@ -24,7 +24,7 @@
 
 <div class="page-header">
     <div>
-        <h1 class="page-title">Prévoyance Exit (2e Pilier · Genève)</h1>
+        <h1 class="page-title">Prévoyance (2e Pilier · Genève)</h1>
         <p class="page-subtitle">Simulez la répartition Rente / Capital LPP, le besoin net mensuel (avec 1er pilier AVS) et la fiscalité genevoise (sortie capital, revenu et ISF)</p>
     </div>
     <div class="btn-row">
@@ -408,7 +408,7 @@
     {
         VaultState.Vault.PrevoyanceExit = _sim;
         await VaultState.PersistAsync();
-        _statusMsg = "Simulation Prévoyance Exit (avec ISF Genève) enregistrée dans votre coffre local.";
+        _statusMsg = "Simulation Prévoyance (avec ISF Genève) enregistrée dans votre coffre local.";
     }
 
     private static ScenarioResult EvaluateScenario(string label, decimal capitalPercent, PrevoyanceExitSimulation s)

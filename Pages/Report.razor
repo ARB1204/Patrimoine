@@ -407,8 +407,8 @@
         <div class="print-section card">
             <div class="card-title">Synthèse des simulations enregistrées</div>
             <ul style="margin:0; padding-left:18px; font-size:13px; line-height:1.8;">
-                <li><strong>SCI Exit (IS France) :</strong> revente simulée à @DisplayLabels.FormatMoney(sci.SalePrice, "EUR") (achat @DisplayLabels.FormatMoney(sci.PurchasePrice, "EUR"), amortissements @DisplayLabels.FormatMoney(sci.AccumulatedDepreciation, "EUR")).</li>
-                <li><strong>Prévoyance Exit (2e pilier Genève) :</strong> avoir LPP @DisplayLabels.FormatMoney(prev.LppTotalCapital, "CHF"), mix @prev.CapitalWithdrawPercent.ToString("0", CultureInfo.InvariantCulture)% capital / @(100m - prev.CapitalWithdrawPercent).ToString("0", CultureInfo.InvariantCulture)% rente, besoin net @DisplayLabels.FormatMoney(prev.TargetMonthlyNetNeed, "CHF")/mois.</li>
+                <li><strong>SCI (IS France) :</strong> revente simulée à @DisplayLabels.FormatMoney(sci.SalePrice, "EUR") (achat @DisplayLabels.FormatMoney(sci.PurchasePrice, "EUR"), amortissements @DisplayLabels.FormatMoney(sci.AccumulatedDepreciation, "EUR")).</li>
+                <li><strong>Prévoyance (2e pilier Genève) :</strong> avoir LPP @DisplayLabels.FormatMoney(prev.LppTotalCapital, "CHF"), mix @prev.CapitalWithdrawPercent.ToString("0", CultureInfo.InvariantCulture)% capital / @(100m - prev.CapitalWithdrawPercent).ToString("0", CultureInfo.InvariantCulture)% rente, besoin net @DisplayLabels.FormatMoney(prev.TargetMonthlyNetNeed, "CHF")/mois.</li>
                 <li><strong>Héritage (FR / Genève) :</strong> @inh.Assets.Count bien(s) réparti(s) pour une masse nette de @DisplayLabels.FormatMoney(inh.Assets.Sum(a => a.NetValueChf), "CHF").</li>
             </ul>
         </div>
