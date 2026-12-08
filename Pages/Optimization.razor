@@ -25,6 +25,17 @@
     </div>
 </div>
 
+<!-- Quick Section Navigation -->
+<div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:14px;">
+    <div class="segmented" style="max-width:100%; overflow-x:auto;">
+        @foreach (var tab in new[] { ("all", "Tout"), ("recs", "Recommandations"), ("sci", "Sortie SCI"), ("communes", "Communes GE"), ("ai", "Plan IA") })
+        {
+            var key = tab.Item1;
+            <button type="button" class="@(_activeView == key ? "active" : "")" @onclick="() => _activeView = key">@tab.Item2</button>
+        }
+    </div>
+</div>
+
 <!-- 4 KPI Cards -->
 <div class="grid-kpi">
     <div class="kpi-card hero">
@@ -79,6 +90,8 @@
 </div>
 
 <!-- Category Filter & Prioritized Recommendations -->
+@if (_activeView is "all" or "recs")
+{
 <div class="card" style="margin-bottom:18px;">
     <div class="card-title" style="flex-wrap:wrap;">
         <span>💡 Recommandations priorisées (@filteredRecs.Count)</span>
@@ -145,103 +158,112 @@
         </div>
     }
 </div>
+}
 
-<!-- Side-by-Side Comparators: SCI Exit Strategies & Geneva Municipalities -->
-<div class="grid-2" style="margin-bottom:18px;">
+<!-- Comparators: SCI Exit Strategies & Geneva Municipalities -->
+@if (_activeView is "all" or "sci" or "communes")
+{
+<div class="@(_activeView == "all" ? "grid-2" : "")" style="margin-bottom:18px;">
+    @if (_activeView is "all" or "sci")
+    {
     <!-- SCI Exit Strategy Comparator -->
-    <div class="card">
-        <div class="card-title">
-            <span>🏛️ Comparateur de sortie SCI (EUR)</span>
+    <div class="card" style="padding:16px;">
+        <div class="card-title" style="margin-bottom:10px; flex-wrap:wrap;">
+            <span>🏛️ Sortie SCI (EUR)</span>
             <span class="badge @(report.SciComparison.ShareSaleIsBetter ? "badge-pos" : "badge-accent")">
                 Point mort : @report.SciComparison.BreakEvenDiscountPercent.ToString("0.1")%
             </span>
         </div>
         <div class="table-wrap">
-            <table class="data-table">
+            <table class="data-table" style="font-size:12.5px;">
                 <thead>
                     <tr>
-                        <th>Scénario</th>
-                        <th class="num">🇫🇷 Associé France (€)</th>
-                        <th class="num">🇨🇭 Associé Genève (€)</th>
-                        <th class="num">Total FR + CH (€)</th>
+                        <th style="padding:6px 6px 6px 0;">Scénario</th>
+                        <th class="num" style="padding:6px 5px;">🇫🇷 FR</th>
+                        <th class="num" style="padding:6px 5px;">🇨🇭 GE</th>
+                        <th class="num" style="padding:6px 0 6px 5px;">Total</th>
                     </tr>
                 </thead>
                 <tbody>
                     <tr style="@(!report.SciComparison.ShareSaleIsBetter ? "background:var(--green-soft); font-weight:700;" : "")">
-                        <td>1. Vente du bien + dissolution</td>
-                        <td class="num">@DisplayLabels.FormatMoney(report.SciComparison.AssetSaleNetFrEur, "EUR")</td>
-                        <td class="num">@DisplayLabels.FormatMoney(report.SciComparison.AssetSaleNetChEur, "EUR")</td>
-                        <td class="num">@DisplayLabels.FormatMoney(report.SciComparison.AssetSaleNetTotalEur, "EUR")</td>
+                        <td style="padding:7px 6px 7px 0;">1. Vente bien</td>
+                        <td class="num" style="padding:7px 5px; white-space:nowrap;">@DisplayLabels.FormatCompactMoney(report.SciComparison.AssetSaleNetFrEur, "€")</td>
+                        <td class="num" style="padding:7px 5px; white-space:nowrap;">@DisplayLabels.FormatCompactMoney(report.SciComparison.AssetSaleNetChEur, "€")</td>
+                        <td class="num" style="padding:7px 0 7px 5px; white-space:nowrap;">@DisplayLabels.FormatCompactMoney(report.SciComparison.AssetSaleNetTotalEur, "€")</td>
                     </tr>
                     <tr style="@(report.SciComparison.ShareSaleIsBetter ? "background:var(--green-soft); font-weight:700;" : "")">
-                        <td>2. Cession parts (décote @_inputs.SciShareSaleDiscountPercent.ToString("0.#")%)</td>
-                        <td class="num">@DisplayLabels.FormatMoney(report.SciComparison.ShareSaleNetFrEur, "EUR")</td>
-                        <td class="num">@DisplayLabels.FormatMoney(report.SciComparison.ShareSaleNetChEur, "EUR")</td>
-                        <td class="num">@DisplayLabels.FormatMoney(report.SciComparison.ShareSaleNetTotalEur, "EUR")</td>
+                        <td style="padding:7px 6px 7px 0;">2. Parts (-@_inputs.SciShareSaleDiscountPercent.ToString("0.#")%)</td>
+                        <td class="num" style="padding:7px 5px; white-space:nowrap;">@DisplayLabels.FormatCompactMoney(report.SciComparison.ShareSaleNetFrEur, "€")</td>
+                        <td class="num" style="padding:7px 5px; white-space:nowrap;">@DisplayLabels.FormatCompactMoney(report.SciComparison.ShareSaleNetChEur, "€")</td>
+                        <td class="num" style="padding:7px 0 7px 5px; white-space:nowrap;">@DisplayLabels.FormatCompactMoney(report.SciComparison.ShareSaleNetTotalEur, "€")</td>
                     </tr>
                     <tr style="border-top:2px solid var(--border); background:var(--surface-2); font-weight:700;">
-                        <td>Impact optimisation (2 vs 1)</td>
-                        <td class="num @(report.SciComparison.DeltaFrEur >= 0m ? "pos" : "neg")">
-                            @(report.SciComparison.DeltaFrEur >= 0m ? "+" : "")@DisplayLabels.FormatMoney(report.SciComparison.DeltaFrEur, "EUR")
+                        <td style="padding:7px 6px 7px 0;">Impact (2 vs 1)</td>
+                        <td class="num @(report.SciComparison.DeltaFrEur >= 0m ? "pos" : "neg")" style="padding:7px 5px; white-space:nowrap;">
+                            @(report.SciComparison.DeltaFrEur >= 0m ? "+" : "")@DisplayLabels.FormatCompactMoney(report.SciComparison.DeltaFrEur, "€")
                         </td>
-                        <td class="num @(report.SciComparison.DeltaChEur >= 0m ? "pos" : "neg")">
-                            <div>@(report.SciComparison.DeltaChEur >= 0m ? "+" : "")@DisplayLabels.FormatMoney(report.SciComparison.DeltaChEur, "EUR")</div>
-                            <div style="font-size:11px; font-weight:500; color:var(--text-muted);">
-                                ≈ @(report.SciComparison.DeltaChChf >= 0m ? "+" : "")@DisplayLabels.FormatMoney(report.SciComparison.DeltaChChf, "CHF")
+                        <td class="num @(report.SciComparison.DeltaChEur >= 0m ? "pos" : "neg")" style="padding:7px 5px; white-space:nowrap;">
+                            <div>@(report.SciComparison.DeltaChEur >= 0m ? "+" : "")@DisplayLabels.FormatCompactMoney(report.SciComparison.DeltaChEur, "€")</div>
+                            <div style="font-size:10.5px; font-weight:500; color:var(--text-muted);">
+                                ≈ @(report.SciComparison.DeltaChChf >= 0m ? "+" : "")@DisplayLabels.FormatCompactMoney(report.SciComparison.DeltaChChf, "CHF")
                             </div>
                         </td>
-                        <td class="num @(report.SciComparison.DeltaTotalEur >= 0m ? "pos" : "neg")">
-                            @(report.SciComparison.DeltaTotalEur >= 0m ? "+" : "")@DisplayLabels.FormatMoney(report.SciComparison.DeltaTotalEur, "EUR")
+                        <td class="num @(report.SciComparison.DeltaTotalEur >= 0m ? "pos" : "neg")" style="padding:7px 0 7px 5px; white-space:nowrap;">
+                            @(report.SciComparison.DeltaTotalEur >= 0m ? "+" : "")@DisplayLabels.FormatCompactMoney(report.SciComparison.DeltaTotalEur, "€")
                         </td>
                     </tr>
                 </tbody>
             </table>
         </div>
-        <div style="font-size:12px; color:var(--text-muted); margin-top:10px; line-height:1.5;">
-            <strong>Point mort décote par associé :</strong>
-            🇫🇷 France <strong>@report.SciComparison.BreakEvenDiscountFrPercent.ToString("0.1")%</strong> ·
-            🇨🇭 Genève <strong>@report.SciComparison.BreakEvenDiscountChPercent.ToString("0.1")%</strong> ·
+        <div style="font-size:11.5px; color:var(--text-muted); margin-top:10px; line-height:1.5;">
+            <strong>Point mort décote :</strong>
+            🇫🇷 FR <strong>@(report.SciComparison.BreakEvenDiscountFrPercent.HasValue ? $"{report.SciComparison.BreakEvenDiscountFrPercent.Value:0.1}%" : "—")</strong> ·
+            🇨🇭 GE <strong>@(report.SciComparison.BreakEvenDiscountChPercent.HasValue ? $"{report.SciComparison.BreakEvenDiscountChPercent.Value:0.1}%" : "—")</strong> ·
             Global <strong>@report.SciComparison.BreakEvenDiscountPercent.ToString("0.1")%</strong>.<br />
-            <strong>CCA remboursables à 0 % d'impôt :</strong> @DisplayLabels.FormatMoney(report.SciComparison.CcaTaxFreeEur, "EUR") ·
-            <strong>Impôts totaux (scénario 1) :</strong> @DisplayLabels.FormatMoney(report.SciComparison.AssetSaleTotalTaxEur, "EUR").
+            <em>Définition :</em> décote maximale sur le prix du bien accordée à l'acheteur des parts pour toucher le <strong>même net</strong> qu'en vendant l'immeuble + dissolution (au-delà, la vente du bien est plus rentable ; 0% signifie que la vente du bien est toujours gagnante).<br />
+            <strong>CCA à 0% d'impôt :</strong> @DisplayLabels.FormatCompactMoney(report.SciComparison.CcaTaxFreeEur, "€") ·
+            <strong>Impôts totaux (1) :</strong> @DisplayLabels.FormatCompactMoney(report.SciComparison.AssetSaleTotalTaxEur, "€").
         </div>
     </div>
+    }
 
+    @if (_activeView is "all" or "communes")
+    {
     <!-- Geneva Municipality Tax Comparator -->
-    <div class="card">
-        <div class="card-title">
-            <span>⚖️ Comparateur communes Genève (ICC + IFD)</span>
+    <div class="card" style="padding:16px;">
+        <div class="card-title" style="margin-bottom:10px; flex-wrap:wrap;">
+            <span>⚖️ Communes GE (ICC + IFD)</span>
             <span class="badge badge-neutral">@vault.GenevaTax.Municipality</span>
         </div>
         <div class="table-wrap">
-            <table class="data-table">
+            <table class="data-table" style="font-size:12.5px;">
                 <thead>
                     <tr>
-                        <th>Commune</th>
-                        <th class="num">Centimes</th>
-                        <th class="num">Impôt / an</th>
-                        <th class="num">Écart / an</th>
+                        <th style="padding:6px 6px 6px 0;">Commune</th>
+                        <th class="num" style="padding:6px 4px;">Cent.</th>
+                        <th class="num" style="padding:6px 5px;">Impôt/an</th>
+                        <th class="num" style="padding:6px 0 6px 5px;">Écart/an</th>
                     </tr>
                 </thead>
                 <tbody>
                     @foreach (var m in report.MunicipalityComparison)
                     {
                         <tr style="@(m.IsCurrent ? "background:var(--accent-soft); font-weight:700;" : "")">
-                            <td>@m.Name @(m.IsCurrent ? "(actuelle)" : "")</td>
-                            <td class="num">@m.Centimes.ToString("0.#")</td>
-                            <td class="num">@DisplayLabels.FormatMoney(m.TotalTaxChf, "CHF")</td>
-                            <td class="num @(m.AnnualSavingsVsCurrentChf > 0m ? "pos" : m.AnnualSavingsVsCurrentChf < 0m ? "neg" : "")">
+                            <td style="padding:6px 6px 6px 0;">@m.Name @(m.IsCurrent ? "★" : "")</td>
+                            <td class="num" style="padding:6px 4px;">@m.Centimes.ToString("0.#")</td>
+                            <td class="num" style="padding:6px 5px; white-space:nowrap;">@DisplayLabels.FormatCompactMoney(m.TotalTaxChf, "CHF")</td>
+                            <td class="num @(m.AnnualSavingsVsCurrentChf > 0m ? "pos" : m.AnnualSavingsVsCurrentChf < 0m ? "neg" : "")" style="padding:6px 0 6px 5px; white-space:nowrap;">
                                 @if (m.IsCurrent)
                                 {
                                     <span>—</span>
                                 }
                                 else if (m.AnnualSavingsVsCurrentChf > 0m)
                                 {
-                                    <span>-@DisplayLabels.FormatMoney(m.AnnualSavingsVsCurrentChf, "CHF")</span>
+                                    <span>-@DisplayLabels.FormatCompactMoney(m.AnnualSavingsVsCurrentChf, "CHF")</span>
                                 }
                                 else
                                 {
-                                    <span>+@DisplayLabels.FormatMoney(Math.Abs(m.AnnualSavingsVsCurrentChf), "CHF")</span>
+                                    <span>+@DisplayLabels.FormatCompactMoney(Math.Abs(m.AnnualSavingsVsCurrentChf), "CHF")</span>
                                 }
                             </td>
                         </tr>
@@ -250,9 +272,13 @@
             </table>
         </div>
     </div>
+    }
 </div>
+}
 
 <!-- Option 2: On-Demand Anonymized Gemini AI 12–36 Month Action Plan -->
+@if (_activeView is "all" or "ai")
+{
 <div class="card">
     <div class="card-title">
         <span>✨ Plan d'action personnalisé IA (12–36 mois · Anonymisé)</span>
@@ -281,9 +307,11 @@
         </div>
     }
 </div>
+}
 
 @code {
     private readonly OptimizationInputs _inputs = new();
+    private string _activeView = "all";
     private string _categoryFilter = "Tous";
     private bool _isGeneratingAi;
     private string? _aiPlanText;

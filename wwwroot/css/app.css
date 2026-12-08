@@ -553,6 +553,7 @@ html, body {
     border-radius: var(--radius);
     padding: 20px;
     box-shadow: var(--shadow);
+    min-width: 0;
 }
 .card-title {
     margin: 0 0 14px;

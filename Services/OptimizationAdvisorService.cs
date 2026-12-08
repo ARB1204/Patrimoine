@@ -33,8 +33,8 @@ public record SciExitStrategyComparison(
     decimal ShareSaleNetFrEur,
     decimal ShareSaleDiscountEur,
     decimal BreakEvenDiscountPercent,
-    decimal BreakEvenDiscountFrPercent,
-    decimal BreakEvenDiscountChPercent,
+    decimal? BreakEvenDiscountFrPercent,
+    decimal? BreakEvenDiscountChPercent,
     decimal DeltaTotalEur,
     decimal DeltaFrEur,
     decimal DeltaChEur,
@@ -297,11 +297,15 @@ public class OptimizationAdvisorService
             var diffChf = _currency.Convert(diffEur, "EUR", "CHF", vault.ExchangeRates);
             var frSign = sciComp.DeltaFrEur >= 0m ? "+" : "";
             var chSign = sciComp.DeltaChEur >= 0m ? "+" : "";
+            var beParts = new List<string>();
+            if (sciComp.BreakEvenDiscountFrPercent.HasValue) beParts.Add($"{sciComp.BreakEvenDiscountFrPercent.Value:0.1}% FR");
+            if (sciComp.BreakEvenDiscountChPercent.HasValue) beParts.Add($"{sciComp.BreakEvenDiscountChPercent.Value:0.1}% GE");
+            var beDetail = beParts.Count > 0 ? $" ({string.Join(" / ", beParts)})" : "";
             recs.Add(new AdvisorRecommendation(
                 "SCI",
                 "high",
                 $"Cession des parts SCI plus rentable (+{DisplayLabels.FormatCompactMoney(diffEur, "EUR")})",
-                $"Avec une décote acheteur de {inputs.SciShareSaleDiscountPercent:0.#}% : impact 🇫🇷 Associé France {frSign}{DisplayLabels.FormatCompactMoney(sciComp.DeltaFrEur, "EUR")} · 🇨🇭 Associé Genève {chSign}{DisplayLabels.FormatCompactMoney(sciComp.DeltaChEur, "EUR")} (≈ {chSign}{DisplayLabels.FormatCompactMoney(sciComp.DeltaChChf, "CHF")}). Point mort décote : {sciComp.BreakEvenDiscountPercent:0.1}% global ({sciComp.BreakEvenDiscountFrPercent:0.1}% FR / {sciComp.BreakEvenDiscountChPercent:0.1}% GE).",
+                $"Avec une décote acheteur de {inputs.SciShareSaleDiscountPercent:0.#}% : impact 🇫🇷 Associé France {frSign}{DisplayLabels.FormatCompactMoney(sciComp.DeltaFrEur, "EUR")} · 🇨🇭 Associé Genève {chSign}{DisplayLabels.FormatCompactMoney(sciComp.DeltaChEur, "EUR")} (≈ {chSign}{DisplayLabels.FormatCompactMoney(sciComp.DeltaChChf, "CHF")}). Point mort décote : {sciComp.BreakEvenDiscountPercent:0.1}% global{beDetail}.",
                 Math.Round(diffChf / 5m, 0),
                 "sci-exit",
                 "Ajuster simulation SCI"
@@ -521,11 +525,14 @@ public class OptimizationAdvisorService
 
         var shareNetTotal = ComputeShareSaleNet(shareDiscountPct, out var shareFrNet, out var shareChNet);
 
-        // Find break-even discount percentages (Total, FR, CH) via binary search (0%..45%)
+        // Find break-even discount percentages (Total, FR, CH) via binary search (0%..60%)
         decimal FindBreakEven(Func<decimal, decimal> getter, decimal target)
         {
-            decimal lo = 0m, hi = 45m;
-            for (int iter = 0; iter < 18; iter++)
+            // If even at 0% discount the share sale yields less than asset sale, break-even is 0%
+            if (getter(0m) <= target) return 0m;
+
+            decimal lo = 0m, hi = 60m;
+            for (int iter = 0; iter < 20; iter++)
             {
                 var mid = (lo + hi) / 2m;
                 if (getter(mid) >= target) lo = mid;
@@ -535,8 +542,12 @@ public class OptimizationAdvisorService
         }
 
         var breakEven = FindBreakEven(d => ComputeShareSaleNet(d, out _, out _), assetNetTotal);
-        var breakEvenFr = FindBreakEven(d => { ComputeShareSaleNet(d, out var f, out _); return f; }, frNet);
-        var breakEvenCh = FindBreakEven(d => { ComputeShareSaleNet(d, out _, out var c); return c; }, chNet);
+        decimal? breakEvenFr = frPct > 0m
+            ? FindBreakEven(d => { ComputeShareSaleNet(d, out var f, out _); return f; }, frNet)
+            : null;
+        decimal? breakEvenCh = chPct > 0m
+            ? FindBreakEven(d => { ComputeShareSaleNet(d, out _, out var c); return c; }, chNet)
+            : null;
 
         var deltaTotal = Math.Round(shareNetTotal - assetNetTotal, 0);
         var deltaFr = Math.Round(shareFrNet - frNet, 0);
