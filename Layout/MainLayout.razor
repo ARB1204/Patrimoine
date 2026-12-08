@@ -190,6 +190,13 @@ else
                 <button type="button"
                         class="mobile-icon-btn"
                         disabled="@_quickSyncBusy"
+                        @onclick="QuickImportAsync"
+                        title="Import iCloud 1-clic">
+                    ☁️↓
+                </button>
+                <button type="button"
+                        class="mobile-icon-btn"
+                        disabled="@_quickSyncBusy"
                         @onclick="QuickExportAsync"
                         title="Export iCloud 1-clic">
                     ☁️↑
