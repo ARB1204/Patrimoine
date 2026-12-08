@@ -20,8 +20,10 @@
     <script type="importmap"></script>
     <script>
         (function () {
-            var t = localStorage.getItem('patrimoine_theme');
-            if (t === 'dark' || t === 'light') document.documentElement.setAttribute('data-theme', t);
+            try {
+                var t = localStorage.getItem('patrimoine_theme');
+                if (t === 'dark' || t === 'light') document.documentElement.setAttribute('data-theme', t);
+            } catch (e) { }
         })();
     </script>
 </head>
@@ -43,7 +45,13 @@
 
     <script src="js/patrimoine-interop.js"></script>
     <script src="_framework/blazor.webassembly#[.{fingerprint}].js"></script>
-    <script>navigator.serviceWorker.register('service-worker.js');</script>
+    <script>
+        if ('serviceWorker' in navigator) {
+            navigator.serviceWorker.register('service-worker.js', { updateViaCache: 'none' })
+                .then(function (reg) { if (reg && reg.update) reg.update(); })
+                .catch(function () { });
+        }
+    </script>
 </body>
 
 </html>
