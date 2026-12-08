@@ -322,38 +322,50 @@ html, body {
 }
 
 @media (max-width: 860px) {
+    html, body {
+        overflow-x: hidden;
+        max-width: 100vw;
+    }
+
     .sidebar { display: none; }
 
     .mobile-topbar {
         display: flex;
         align-items: center;
         justify-content: space-between;
+        gap: 8px;
         position: fixed;
         top: 0;
         left: 0;
         right: 0;
+        width: 100%;
+        max-width: 100vw;
         height: calc(var(--topbar-h) + env(safe-area-inset-top));
-        padding: env(safe-area-inset-top) 12px 0;
+        padding: env(safe-area-inset-top) 10px 0;
         background: var(--surface-glass);
         backdrop-filter: blur(20px);
         -webkit-backdrop-filter: blur(20px);
         border-bottom: 1px solid var(--border);
         z-index: 55;
+        overflow: hidden;
     }
     .mobile-topbar-left {
         display: flex;
         align-items: center;
-        gap: 9px;
+        gap: 7px;
+        flex: 1 1 auto;
         min-width: 0;
+        overflow: hidden;
     }
     .mobile-topbar-logo {
-        width: 26px;
-        height: 26px;
-        border-radius: 7px;
+        width: 24px;
+        height: 24px;
+        border-radius: 6px;
         object-fit: cover;
+        flex-shrink: 0;
     }
     .mobile-topbar-title {
-        font-size: 16px;
+        font-size: 15px;
         font-weight: 700;
         letter-spacing: -0.02em;
         white-space: nowrap;
@@ -363,19 +375,22 @@ html, body {
     .mobile-topbar-actions {
         display: flex;
         align-items: center;
-        gap: 6px;
+        gap: 5px;
+        flex-shrink: 0;
     }
     .mobile-icon-btn {
-        width: 36px;
-        height: 36px;
-        border-radius: 10px;
+        width: 34px;
+        height: 34px;
+        border-radius: 9px;
         border: 1px solid var(--border);
         background: var(--surface-2);
         color: var(--text);
-        font-size: 14px;
+        font-size: 13px;
+        padding: 0;
         display: inline-flex;
         align-items: center;
         justify-content: center;
+        flex-shrink: 0;
         cursor: pointer;
     }
     .mobile-icon-btn.active {
@@ -386,8 +401,10 @@ html, body {
 
     .main-content {
         margin-left: 0 !important;
-        padding: calc(var(--topbar-h) + 14px + env(safe-area-inset-top)) 14px calc(var(--tabbar-h) + 26px + env(safe-area-inset-bottom));
+        padding: calc(var(--topbar-h) + 12px + env(safe-area-inset-top)) 12px calc(var(--tabbar-h) + 24px + env(safe-area-inset-bottom));
         width: 100%;
+        max-width: 100vw;
+        overflow-x: hidden;
     }
 
     .mobile-tabbar {
@@ -396,36 +413,46 @@ html, body {
         left: 0;
         right: 0;
         bottom: 0;
+        width: 100%;
+        max-width: 100vw;
         height: calc(var(--tabbar-h) + env(safe-area-inset-bottom));
-        padding-bottom: env(safe-area-inset-bottom);
+        padding: 0 4px env(safe-area-inset-bottom);
         background: var(--surface-glass);
         backdrop-filter: blur(22px);
         -webkit-backdrop-filter: blur(22px);
         border-top: 1px solid var(--border);
         z-index: 60;
-        justify-content: space-around;
+        justify-content: space-between;
         align-items: center;
+        overflow: hidden;
     }
     .tab-item {
         display: flex;
         flex-direction: column;
         align-items: center;
         justify-content: center;
-        gap: 2px;
+        gap: 1px;
         text-decoration: none;
         background: transparent;
         border: none;
         font-family: inherit;
         color: var(--text-muted);
-        font-size: 10.5px;
-        font-weight: 500;
-        flex: 1;
+        font-size: 9.5px;
+        font-weight: 600;
+        flex: 1 1 0;
+        min-width: 0;
         min-height: 44px;
-        padding: 4px 2px;
+        padding: 3px 1px;
         cursor: pointer;
     }
-    .tab-item .tab-icon { font-size: 20px; line-height: 1.1; }
-    .tab-item.active { color: var(--accent); font-weight: 600; }
+    .tab-item .tab-icon { font-size: 18px; line-height: 1.05; }
+    .tab-item span:last-child {
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        max-width: 100%;
+    }
+    .tab-item.active { color: var(--accent); font-weight: 700; }
 
     .mobile-sheet-backdrop {
         display: block;
