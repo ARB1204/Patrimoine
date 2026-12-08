@@ -4,10 +4,12 @@
 @inject PortfolioAnalyticsService Analytics
 @inject CurrencyService Currency
 
+<PageTitle>Impôts — Patrimoine</PageTitle>
+
 <div class="page-header">
     <div>
-        <h1>Simulateur Impôts Genève</h1>
-        <p class="subtitle">Revenu &amp; Fortune · Barèmes officiels ICC (LIPP) + IFD (LIFD) · Bouclier fiscal genevois (Art. 60 LIPP)</p>
+        <h1 class="page-title">Impôts</h1>
+        <p class="page-subtitle">Genève · Revenu &amp; Fortune · Barèmes officiels ICC (LIPP) + IFD (LIFD) · Bouclier fiscal (Art. 60 LIPP)</p>
     </div>
     <div style="display:flex; gap:10px; flex-wrap:wrap;">
         <button class="btn btn-secondary" @onclick="RefreshRatesAsync" disabled="@_isRefreshing">
@@ -49,7 +51,8 @@
         <div class="kpi-label">Impôt sur le revenu (ICC + IFD)</div>
         <div class="kpi-value">@DisplayLabels.FormatMoney(r.TotalIccIncomeTax + r.FederalIncomeTaxIfd, "CHF")</div>
         <div class="kpi-sub">
-            ICC : @DisplayLabels.FormatMoney(r.TotalIccIncomeTax, "CHF") · IFD : @DisplayLabels.FormatMoney(r.FederalIncomeTaxIfd, "CHF")
+            Moyen : <strong>@r.EffectiveIncomeTaxRate.ToString("0.0")%</strong> · Marginal : <strong style="color:var(--orange);">@r.MarginalTotalIncomeRate.ToString("0.0")%</strong>
+            (ICC @r.MarginalIccIncomeRate.ToString("0.0")% + IFD @r.MarginalIfdIncomeRate.ToString("0.0")%)
         </div>
     </div>
     <div class="kpi-card">
@@ -319,6 +322,14 @@
                     <td>Impôt fédéral direct (IFD)</td>
                     <td style="color:var(--text-muted); font-size:12px;">LIFD Art. 36 @(_sim.IsMarried ? "(barème marié)" : "(barème célibataire)") · exclu du bouclier</td>
                     <td style="text-align:right;">@DisplayLabels.FormatMoney(r.FederalIncomeTaxIfd, "CHF")</td>
+                </tr>
+                <tr>
+                    <td><strong>Taux marginal d'imposition (revenu)</strong></td>
+                    <td style="color:var(--text-muted); font-size:12px;">
+                        Sur +1'000 CHF de revenu imposable : ICC @r.MarginalIccIncomeRate.ToString("0.0")% + IFD @r.MarginalIfdIncomeRate.ToString("0.0")%
+                        @(shieldTriggered ? " (sous bouclier actif, le plafond ICC augmente de 60% par franc de revenu supplémentaire)" : "")
+                    </td>
+                    <td style="text-align:right; color:var(--orange);"><strong>@r.MarginalTotalIncomeRate.ToString("0.0")%</strong></td>
                 </tr>
 
                 <tr style="background:var(--surface-2);">

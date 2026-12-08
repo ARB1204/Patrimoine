@@ -25,7 +25,10 @@ public record GenevaTaxBreakdown(
     decimal TotalIccFinal,
     decimal TotalTaxFinal,
     decimal EffectiveIncomeTaxRate,
-    decimal EffectiveGlobalRateOnIncome
+    decimal EffectiveGlobalRateOnIncome,
+    decimal MarginalIccIncomeRate,
+    decimal MarginalIfdIncomeRate,
+    decimal MarginalTotalIncomeRate
 );
 
 public class GenevaTaxService
@@ -127,6 +130,14 @@ public class GenevaTaxService
         var effIncRate = grossIncome > 0m ? ((totalIccIncTax + ifdTax) / grossIncome) * 100m : 0m;
         var effGlobalRate = grossIncome > 0m ? (totalFinal / grossIncome) * 100m : 0m;
 
+        // Exact marginal income tax rate on +1'000 CHF of additional taxable income (ICC + IFD)
+        const decimal step = 1_000m;
+        var baseIncPlus = ComputeGenevaBaseIncomeTax(taxableIcc + step, s.IsMarried);
+        var marginalIccIncRate = ((baseIncPlus - baseIncomeTax) * (cantonalMult + communalMult) / step) * 100m;
+        var ifdPlus = ComputeFederalIncomeTaxIfd(taxableIfd + step, s.IsMarried);
+        var marginalIfdIncRate = ((ifdPlus - ifdTax) / step) * 100m;
+        var marginalTotalIncRate = marginalIccIncRate + marginalIfdIncRate;
+
         return new GenevaTaxBreakdown(
             GrossIncome: Math.Round(grossIncome, 0),
             TaxableIncomeIcc: Math.Round(taxableIcc, 0),
@@ -147,7 +158,10 @@ public class GenevaTaxService
             TotalIccFinal: Math.Round(totalIccFinal, 0),
             TotalTaxFinal: Math.Round(totalFinal, 0),
             EffectiveIncomeTaxRate: Math.Round(effIncRate, 2),
-            EffectiveGlobalRateOnIncome: Math.Round(effGlobalRate, 2)
+            EffectiveGlobalRateOnIncome: Math.Round(effGlobalRate, 2),
+            MarginalIccIncomeRate: Math.Round(marginalIccIncRate, 2),
+            MarginalIfdIncomeRate: Math.Round(marginalIfdIncRate, 2),
+            MarginalTotalIncomeRate: Math.Round(marginalTotalIncRate, 2)
         );
     }
 
