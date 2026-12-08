@@ -3,6 +3,7 @@
 @inject PortfolioAnalyticsService Analytics
 @inject SecurityPriceService PriceService
 @inject AppLockService AppLock
+@inject NavigationManager Nav
 @implements IDisposable
 
 @if (!AppLock.IsInitialized)
@@ -19,125 +20,190 @@ else if (AppLock.IsLocked)
 }
 else
 {
-    <div class="app-shell">
+    <div class="app-shell @(_sidebarCollapsed ? "sidebar-collapsed" : "")">
+        @* --- Desktop / macOS Compact Collapsible Sidebar --- *@
         <aside class="sidebar">
             <div class="brand">
                 <img src="icon-192.png" alt="Patrimoine" class="brand-icon" />
-                <div>
-                    <div class="brand-name">Patrimoine</div>
-                    <div class="brand-sub">Multi-devises · Privé</div>
-                </div>
+                @if (!_sidebarCollapsed)
+                {
+                    <div class="brand-text">
+                        <div class="brand-name">Patrimoine</div>
+                    </div>
+                }
+                <button type="button"
+                        class="sidebar-collapse-btn"
+                        title="@(_sidebarCollapsed ? "Déplier le menu" : "Réduire le menu (icônes seules)")"
+                        @onclick="() => _sidebarCollapsed = !_sidebarCollapsed">
+                    @(_sidebarCollapsed ? "▶" : "◀")
+                </button>
             </div>
 
-            @if (VaultState.IsLoaded)
+            @if (VaultState.IsLoaded && !_sidebarCollapsed)
             {
                 var summary = Analytics.GetDebtSummary(VaultState.Vault);
-                <div class="sidebar-kpi" style="cursor:pointer; user-select:none;" @onclick="ToggleRevealSidebarWealth" title="Cliquer pour afficher temporairement (5 s)">
-                    <div class="sidebar-kpi-label" style="display:flex; justify-content:space-between; align-items:center;">
-                        <span>Fortune nette</span>
-                        <span style="font-size:12px;">@(_revealSidebarWealth ? "👁️" : "🙈")</span>
+                <div class="sidebar-kpi" @onclick="ToggleRevealSidebarWealth" title="Cliquer pour afficher temporairement (5 s)">
+                    <div class="sidebar-kpi-row">
+                        <span class="sidebar-kpi-label">Fortune nette</span>
+                        <span class="sidebar-kpi-eye">@(_revealSidebarWealth ? "👁️" : "🙈")</span>
                     </div>
                     @if (_revealSidebarWealth)
                     {
                         <div class="sidebar-kpi-val">@DisplayLabels.FormatMoney(summary.NetWorthBase, VaultState.Vault.Settings.BaseCurrency)</div>
-                        <div style="font-size:11px; color:var(--text-muted); margin-top:3px; font-variant-numeric:tabular-nums;">
-                            Brute : @DisplayLabels.FormatMoney(summary.TotalAssetsBase, VaultState.Vault.Settings.BaseCurrency)
-                        </div>
                     }
                     else
                     {
-                        <div class="sidebar-kpi-val" style="letter-spacing:0.12em; color:var(--text-muted);">••••••</div>
-                        <div style="font-size:11px; color:var(--text-muted); margin-top:3px;">Cliquer pour afficher (5 s)</div>
+                        <div class="sidebar-kpi-val masked">••••••</div>
                     }
                 </div>
             }
 
             <nav class="nav-list">
-                <NavLink class="nav-item" href="" Match="NavLinkMatch.All">
-                    <span class="nav-icon">◉</span> Synthèse
+                @if (!_sidebarCollapsed)
+                {
+                    <div class="nav-section-label">Patrimoine</div>
+                }
+                <NavLink class="nav-item" href="" Match="NavLinkMatch.All" title="Synthèse">
+                    <span class="nav-icon">◉</span><span class="nav-label">Synthèse</span>
                 </NavLink>
-                <NavLink class="nav-item" href="comptes">
-                    <span class="nav-icon">🏦</span> Comptes & Titres
+                <NavLink class="nav-item" href="comptes" title="Comptes & Titres">
+                    <span class="nav-icon">🏦</span><span class="nav-label">Comptes &amp; Titres</span>
                 </NavLink>
-                <NavLink class="nav-item" href="hypotheques">
-                    <span class="nav-icon">🏠</span> Hypothèques
+                <NavLink class="nav-item" href="hypotheques" title="Hypothèques">
+                    <span class="nav-icon">🏠</span><span class="nav-label">Hypothèques</span>
                 </NavLink>
-                <NavLink class="nav-item" href="sci-exit">
-                    <span class="nav-icon">🏛️</span> SCI Exit
+                <NavLink class="nav-item" href="performance" title="Performance">
+                    <span class="nav-icon">📈</span><span class="nav-label">Performance</span>
                 </NavLink>
-                <NavLink class="nav-item" href="prevoyance-exit">
-                    <span class="nav-icon">🛡️</span> Prévoyance Exit
+
+                @if (!_sidebarCollapsed)
+                {
+                    <button type="button" class="nav-section-toggle" @onclick="() => _simulatorsExpanded = !_simulatorsExpanded">
+                        <span>Simulateurs</span>
+                        <span>@(_simulatorsExpanded ? "▾" : "▸")</span>
+                    </button>
+                }
+                @if (_simulatorsExpanded || _sidebarCollapsed)
+                {
+                    <NavLink class="nav-item" href="sci-exit" title="SCI Exit">
+                        <span class="nav-icon">🏛️</span><span class="nav-label">SCI Exit</span>
+                    </NavLink>
+                    <NavLink class="nav-item" href="prevoyance-exit" title="Prévoyance Exit">
+                        <span class="nav-icon">🛡️</span><span class="nav-label">Prévoyance Exit</span>
+                    </NavLink>
+                    <NavLink class="nav-item" href="projection" title="Projection">
+                        <span class="nav-icon">🔭</span><span class="nav-label">Projection</span>
+                    </NavLink>
+                    <NavLink class="nav-item" href="heritage" title="Héritage">
+                        <span class="nav-icon">📜</span><span class="nav-label">Héritage</span>
+                    </NavLink>
+                    <NavLink class="nav-item" href="impots-geneve" title="Impôts Genève">
+                        <span class="nav-icon">⚖️</span><span class="nav-label">Impôts Genève</span>
+                    </NavLink>
+                }
+
+                @if (!_sidebarCollapsed)
+                {
+                    <div class="nav-section-label">Outils</div>
+                }
+                <NavLink class="nav-item" href="rapport" title="Bilan PDF">
+                    <span class="nav-icon">📄</span><span class="nav-label">Bilan PDF</span>
                 </NavLink>
-                <NavLink class="nav-item" href="projection">
-                    <span class="nav-icon">🔭</span> Projection
+                <NavLink class="nav-item" href="scanner" title="Scanner un relevé">
+                    <span class="nav-icon">📷</span><span class="nav-label">Scanner</span>
                 </NavLink>
-                <NavLink class="nav-item" href="heritage">
-                    <span class="nav-icon">📜</span> Héritage
-                </NavLink>
-                <NavLink class="nav-item" href="impots-geneve">
-                    <span class="nav-icon">⚖️</span> Impôts Genève
-                </NavLink>
-                <NavLink class="nav-item" href="performance">
-                    <span class="nav-icon">📈</span> Performance
-                </NavLink>
-                <NavLink class="nav-item" href="rapport">
-                    <span class="nav-icon">📄</span> Bilan PDF
-                </NavLink>
-                <NavLink class="nav-item" href="scanner">
-                    <span class="nav-icon">📷</span> Scanner un relevé
-                </NavLink>
-                <NavLink class="nav-item" href="reglages">
-                    <span class="nav-icon">⚙️</span> Réglages & Sync
+                <NavLink class="nav-item" href="reglages" title="Réglages & Sync">
+                    <span class="nav-icon">⚙️</span><span class="nav-label">Réglages &amp; Sync</span>
                 </NavLink>
             </nav>
 
-            <div style="margin-bottom:8px;">
-                <button class="btn btn-primary btn-sm" style="width:100%;" disabled="@(_quickSyncBusy || _marketRefreshBusy)" @onclick="RefreshAllMarketsSidebarAsync" title="Actualiser en 1 clic : Devises BCE, Titres ISIN, Bitcoin (XBT) et Or (1kg)">
-                    @(_marketRefreshBusy ? "⏳ Actualisation marchés…" : "↻ Actualiser marchés")
+            @* --- 1-Row Compact Quick Action Bar --- *@
+            <div class="sidebar-actions-bar">
+                <button type="button"
+                        class="sidebar-icon-btn primary"
+                        disabled="@(_quickSyncBusy || _marketRefreshBusy)"
+                        @onclick="RefreshAllMarketsSidebarAsync"
+                        title="Actualiser marchés (Devises BCE, Titres, Bitcoin, Or)">
+                    @(_marketRefreshBusy ? "⏳" : "↻")
                 </button>
-                @if (VaultState.IsLoaded && VaultState.Vault.Settings.LastMarketRefreshAt.HasValue)
+                <button type="button"
+                        class="sidebar-icon-btn"
+                        disabled="@_quickSyncBusy"
+                        @onclick="QuickExportAsync"
+                        title="Export chiffré 1-clic vers iCloud Drive">
+                    ☁️↑
+                </button>
+                <button type="button"
+                        class="sidebar-icon-btn"
+                        disabled="@_quickSyncBusy"
+                        @onclick="QuickImportAsync"
+                        title="Import chiffré 1-clic depuis iCloud Drive">
+                    ☁️↓
+                </button>
+                <button type="button"
+                        class="sidebar-icon-btn @(VaultState.IsPrivacyMode ? "active" : "")"
+                        @onclick="() => VaultState.TogglePrivacyMode()"
+                        title="@(VaultState.IsPrivacyMode ? "Afficher les montants" : "Activer le mode discret")">
+                    @(VaultState.IsPrivacyMode ? "👁️" : "🙈")
+                </button>
+                @if (AppLock.Config.IsEnabled)
                 {
-                    <div style="font-size:10.5px; color:var(--text-muted); text-align:center; margin-top:3px;">
-                        MAJ : @VaultState.Vault.Settings.LastMarketRefreshAt.Value.ToLocalTime().ToString("dd.MM.yyyy HH:mm")
-                    </div>
+                    <button type="button"
+                            class="sidebar-icon-btn"
+                            @onclick="() => AppLock.LockNow()"
+                            title="Verrouiller maintenant">
+                        🔒
+                    </button>
                 }
             </div>
 
-            <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-bottom:8px;">
-                <button class="btn btn-secondary btn-sm" style="padding:7px 6px; font-size:11.5px;" disabled="@_quickSyncBusy" @onclick="QuickExportAsync" title="Export chiffré 1-clic vers iCloud Drive (PatBac_yyyyMMddHHmmss.bin)">
-                    ☁️↑ Export
-                </button>
-                <button class="btn btn-secondary btn-sm" style="padding:7px 6px; font-size:11.5px;" disabled="@_quickSyncBusy" @onclick="QuickImportAsync" title="Import chiffré 1-clic depuis iCloud Drive (dernier PatBac_*.bin)">
-                    ☁️↓ Import
-                </button>
-            </div>
-
-            <button class="btn @(VaultState.IsPrivacyMode ? "btn-primary" : "btn-secondary") btn-sm" style="width:100%; margin-bottom:8px;" @onclick="() => VaultState.TogglePrivacyMode()">
-                @(VaultState.IsPrivacyMode ? "👁️ Afficher les montants" : "🙈 Mode discret")
-            </button>
-
-            @if (AppLock.Config.IsEnabled)
-            {
-                <button class="btn btn-secondary btn-sm" style="width:100%; margin-bottom:10px;" @onclick="() => AppLock.LockNow()">
-                    🔒 Verrouiller maintenant
-                </button>
-            }
-
             <div class="sidebar-footer">
-                Stockage local chiffrable<br />
-                Compatible iPhone &amp; macOS<br />
-                <span style="display:inline-block; margin-top:4px; font-weight:600; color:var(--text);">Version v@(AppVersion)</span>
+                @if (_sidebarCollapsed)
+                {
+                    <span>v@(AppVersion)</span>
+                }
+                else
+                {
+                    <span>v@(AppVersion)</span>
+                    @if (VaultState.IsLoaded && VaultState.Vault.Settings.LastMarketRefreshAt.HasValue)
+                    {
+                        <span> · MAJ @VaultState.Vault.Settings.LastMarketRefreshAt.Value.ToLocalTime().ToString("dd.MM HH:mm")</span>
+                    }
+                }
             </div>
         </aside>
 
-        <main class="main-content">
-            <button type="button"
-                    class="mobile-privacy-pill @(VaultState.IsPrivacyMode ? "active" : "")"
-                    title="Basculer le mode discret (masquer/afficher tous les montants)"
-                    @onclick="() => VaultState.TogglePrivacyMode()">
-                @(VaultState.IsPrivacyMode ? "👁️ Montants masqués" : "🙈 Discret")
-            </button>
+        @* --- Mobile / iPhone Sticky Top Bar --- *@
+        <header class="mobile-topbar">
+            <div class="mobile-topbar-left">
+                <img src="icon-192.png" alt="Patrimoine" class="mobile-topbar-logo" />
+                <span class="mobile-topbar-title">@GetCurrentPageTitle()</span>
+            </div>
+            <div class="mobile-topbar-actions">
+                <button type="button"
+                        class="mobile-icon-btn"
+                        disabled="@(_quickSyncBusy || _marketRefreshBusy)"
+                        @onclick="RefreshAllMarketsSidebarAsync"
+                        title="Actualiser marchés">
+                    @(_marketRefreshBusy ? "⏳" : "↻")
+                </button>
+                <button type="button"
+                        class="mobile-icon-btn"
+                        disabled="@_quickSyncBusy"
+                        @onclick="QuickExportAsync"
+                        title="Export iCloud 1-clic">
+                    ☁️↑
+                </button>
+                <button type="button"
+                        class="mobile-icon-btn @(VaultState.IsPrivacyMode ? "active" : "")"
+                        @onclick="() => VaultState.TogglePrivacyMode()"
+                        title="Mode discret">
+                    @(VaultState.IsPrivacyMode ? "👁️" : "🙈")
+                </button>
+            </div>
+        </header>
 
+        <main class="main-content">
             @if (!string.IsNullOrWhiteSpace(_quickSyncMessage))
             {
                 <div class="alert @(_quickSyncIsError ? "alert-error" : "alert-success")" style="margin-bottom:14px; display:flex; justify-content:space-between; align-items:center; gap:10px;">
@@ -160,63 +226,158 @@ else
             }
         </main>
 
+        @* --- Mobile / iPhone Bottom Sheets --- *@
+        @if (_activeMobileSheet is not null)
+        {
+            <div class="mobile-sheet-backdrop" @onclick="CloseMobileSheet"></div>
+            <div class="mobile-sheet" role="dialog" aria-modal="true">
+                <div class="mobile-sheet-handle"></div>
+                @if (_activeMobileSheet == "simulators")
+                {
+                    <div class="mobile-sheet-title">Simulateurs &amp; Dettes</div>
+                    <div class="mobile-sheet-grid">
+                        <button type="button" class="mobile-sheet-tile" @onclick='() => NavigateAndClose("projection")'>
+                            <span class="tile-icon">🔭</span><span>Projection</span>
+                        </button>
+                        <button type="button" class="mobile-sheet-tile" @onclick='() => NavigateAndClose("impots-geneve")'>
+                            <span class="tile-icon">⚖️</span><span>Impôts GE</span>
+                        </button>
+                        <button type="button" class="mobile-sheet-tile" @onclick='() => NavigateAndClose("prevoyance-exit")'>
+                            <span class="tile-icon">🛡️</span><span>Prévoyance LPP</span>
+                        </button>
+                        <button type="button" class="mobile-sheet-tile" @onclick='() => NavigateAndClose("sci-exit")'>
+                            <span class="tile-icon">🏛️</span><span>SCI Exit</span>
+                        </button>
+                        <button type="button" class="mobile-sheet-tile" @onclick='() => NavigateAndClose("heritage")'>
+                            <span class="tile-icon">📜</span><span>Héritage</span>
+                        </button>
+                        <button type="button" class="mobile-sheet-tile" @onclick='() => NavigateAndClose("hypotheques")'>
+                            <span class="tile-icon">🏠</span><span>Hypothèques</span>
+                        </button>
+                    </div>
+                }
+                else if (_activeMobileSheet == "more")
+                {
+                    <div class="mobile-sheet-title">Outils &amp; Actions · v@(AppVersion)</div>
+                    <div class="mobile-sheet-grid">
+                        <button type="button" class="mobile-sheet-tile" @onclick='() => NavigateAndClose("performance")'>
+                            <span class="tile-icon">📈</span><span>Performance</span>
+                        </button>
+                        <button type="button" class="mobile-sheet-tile" @onclick='() => NavigateAndClose("rapport")'>
+                            <span class="tile-icon">📄</span><span>Bilan PDF</span>
+                        </button>
+                        <button type="button" class="mobile-sheet-tile" @onclick='() => NavigateAndClose("reglages")'>
+                            <span class="tile-icon">⚙️</span><span>Réglages &amp; Sync</span>
+                        </button>
+                        <button type="button" class="mobile-sheet-tile" disabled="@_quickSyncBusy" @onclick="QuickImportFromSheetAsync">
+                            <span class="tile-icon">☁️↓</span><span>Import iCloud</span>
+                        </button>
+                        <button type="button" class="mobile-sheet-tile" disabled="@_quickSyncBusy" @onclick="QuickExportFromSheetAsync">
+                            <span class="tile-icon">☁️↑</span><span>Export iCloud</span>
+                        </button>
+                        @if (AppLock.Config.IsEnabled)
+                        {
+                            <button type="button" class="mobile-sheet-tile" @onclick="LockFromSheet">
+                                <span class="tile-icon">🔒</span><span>Verrouiller</span>
+                            </button>
+                        }
+                    </div>
+                }
+            </div>
+        }
+
+        @* --- Mobile / iPhone Native 5-Tab Bar --- *@
         <nav class="mobile-tabbar" aria-label="Navigation principale">
-            <NavLink class="tab-item" href="" Match="NavLinkMatch.All">
+            <NavLink class="tab-item" href="" Match="NavLinkMatch.All" @onclick="CloseMobileSheet">
                 <span class="tab-icon">◉</span>
                 <span>Synthèse</span>
             </NavLink>
-            <NavLink class="tab-item" href="comptes">
+            <NavLink class="tab-item" href="comptes" @onclick="CloseMobileSheet">
                 <span class="tab-icon">🏦</span>
                 <span>Comptes</span>
             </NavLink>
-            <NavLink class="tab-item" href="hypotheques">
-                <span class="tab-icon">🏠</span>
-                <span>Hypo.</span>
-            </NavLink>
-            <NavLink class="tab-item" href="sci-exit">
-                <span class="tab-icon">🏛️</span>
-                <span>SCI</span>
-            </NavLink>
-            <NavLink class="tab-item" href="prevoyance-exit">
-                <span class="tab-icon">🛡️</span>
-                <span>LPP</span>
-            </NavLink>
-            <NavLink class="tab-item" href="projection">
+            <button type="button"
+                    class="tab-item @(_activeMobileSheet == "simulators" || IsSimulatorRoute() ? "active" : "")"
+                    @onclick='() => ToggleMobileSheet("simulators")'>
                 <span class="tab-icon">🔭</span>
-                <span>Proj.</span>
-            </NavLink>
-            <NavLink class="tab-item" href="heritage">
-                <span class="tab-icon">📜</span>
-                <span>Hérit.</span>
-            </NavLink>
-            <NavLink class="tab-item" href="impots-geneve">
-                <span class="tab-icon">⚖️</span>
-                <span>Impôts</span>
-            </NavLink>
-            <NavLink class="tab-item" href="performance">
-                <span class="tab-icon">📈</span>
-                <span>Perf.</span>
-            </NavLink>
-            <NavLink class="tab-item" href="scanner">
+                <span>Simu.</span>
+            </button>
+            <NavLink class="tab-item" href="scanner" @onclick="CloseMobileSheet">
                 <span class="tab-icon">📷</span>
                 <span>Scanner</span>
             </NavLink>
-            <NavLink class="tab-item" href="reglages">
-                <span class="tab-icon">⚙️</span>
-                <span>Réglages</span>
-            </NavLink>
+            <button type="button"
+                    class="tab-item @(_activeMobileSheet == "more" || IsMoreRoute() ? "active" : "")"
+                    @onclick='() => ToggleMobileSheet("more")'>
+                <span class="tab-icon">☰</span>
+                <span>Plus</span>
+            </button>
         </nav>
     </div>
 }
 
 @code {
     private static readonly string AppVersion = GetAppVersion();
+    private bool _sidebarCollapsed;
+    private bool _simulatorsExpanded = true;
+    private string? _activeMobileSheet;
     private bool _revealSidebarWealth;
     private CancellationTokenSource? _revealCts;
     private bool _quickSyncBusy;
     private bool _marketRefreshBusy;
     private string? _quickSyncMessage;
     private bool _quickSyncIsError;
+
+    private string CurrentPath => Nav.ToBaseRelativePath(Nav.Uri).Split('?', '#')[0].Trim('/').ToLowerInvariant();
+
+    private bool IsSimulatorRoute() => CurrentPath is "sci-exit" or "prevoyance-exit" or "projection" or "heritage" or "impots-geneve" or "hypotheques";
+    private bool IsMoreRoute() => CurrentPath is "performance" or "rapport" or "reglages";
+
+    private string GetCurrentPageTitle() => CurrentPath switch
+    {
+        "" => "Synthèse",
+        "comptes" => "Comptes & Titres",
+        "hypotheques" => "Hypothèques",
+        "sci-exit" => "SCI Exit",
+        "prevoyance-exit" => "Prévoyance Exit",
+        "projection" => "Projection",
+        "heritage" => "Héritage",
+        "impots-geneve" => "Impôts Genève",
+        "performance" => "Performance",
+        "rapport" => "Bilan PDF",
+        "scanner" => "Scanner",
+        "reglages" => "Réglages & Sync",
+        _ => "Patrimoine"
+    };
+
+    private void ToggleMobileSheet(string name)
+        => _activeMobileSheet = _activeMobileSheet == name ? null : name;
+
+    private void CloseMobileSheet() => _activeMobileSheet = null;
+
+    private void NavigateAndClose(string href)
+    {
+        _activeMobileSheet = null;
+        Nav.NavigateTo(href);
+    }
+
+    private async Task QuickExportFromSheetAsync()
+    {
+        _activeMobileSheet = null;
+        await QuickExportAsync();
+    }
+
+    private async Task QuickImportFromSheetAsync()
+    {
+        _activeMobileSheet = null;
+        await QuickImportAsync();
+    }
+
+    private void LockFromSheet()
+    {
+        _activeMobileSheet = null;
+        AppLock.LockNow();
+    }
 
     private async Task RefreshAllMarketsSidebarAsync()
     {
@@ -316,11 +477,17 @@ else
     {
         VaultState.OnChange += HandleChange;
         AppLock.OnLockStateChanged += HandleChange;
+        Nav.LocationChanged += HandleLocationChanged;
         await AppLock.InitializeAsync();
         await VaultState.EnsureLoadedAsync();
     }
 
     private void HandleChange() => InvokeAsync(StateHasChanged);
+    private void HandleLocationChanged(object? sender, Microsoft.AspNetCore.Components.Routing.LocationChangedEventArgs e)
+    {
+        _activeMobileSheet = null;
+        InvokeAsync(StateHasChanged);
+    }
 
     public void Dispose()
     {
@@ -328,5 +495,6 @@ else
         _revealCts?.Dispose();
         VaultState.OnChange -= HandleChange;
         AppLock.OnLockStateChanged -= HandleChange;
+        Nav.LocationChanged -= HandleLocationChanged;
     }
 }
