@@ -15,6 +15,7 @@ public class VaultStateService
 
     public PatrimoineVault Vault { get; private set; } = new();
     public bool IsLoaded { get; private set; }
+    public int VaultRevision { get; private set; }
     public bool IsPrivacyMode => DisplayLabels.IsPrivacyMode;
     public event Action? OnChange;
 
@@ -210,6 +211,7 @@ public class VaultStateService
         Vault.Settings.AiApiKey = currentKey;
         Vault.Settings.AiProvider = currentProvider;
         Vault.Settings.Theme = currentTheme;
+        VaultRevision++;
         await PersistAsync();
     }
 
@@ -224,6 +226,7 @@ public class VaultStateService
             ExchangeRates = rates,
             AccountTypes = types.Count > 0 ? types : PatrimoineVault.DefaultAccountTypes()
         };
+        VaultRevision++;
         await PersistAsync();
     }
 
@@ -310,15 +313,16 @@ public class VaultStateService
     {
         try
         {
-            var passphrase = await GetQuickBackupPassphraseAsync();
-            if (string.IsNullOrWhiteSpace(passphrase))
-                return (false, "Aucune passphrase locale mémorisée sur cet appareil. Configurez-la une fois dans Réglages & Sync.");
-
+            // Call file/folder picker FIRST (before any other await) so Safari/Edge preserve the user gesture
             var res = await _js.InvokeAsync<QuickImportJsResult>("patrimoineInterop.quickImportFromICloud");
             if (res.Status == "cancelled")
                 return (false, "Import 1-clic annulé.");
             if (res.Status != "ok" || string.IsNullOrWhiteSpace(res.Content))
                 return (false, "Aucun fichier coffre .bin valide sélectionné.");
+
+            var passphrase = await GetQuickBackupPassphraseAsync();
+            if (string.IsNullOrWhiteSpace(passphrase))
+                return (false, "Aucune passphrase locale mémorisée sur cet appareil. Configurez-la une fois dans Réglages & Sync.");
 
             var parsed = await DecryptVaultPreviewAsync(res.Content, passphrase);
             await ImportVaultAsync(parsed, keepCurrentApiKey: true);
@@ -398,6 +402,7 @@ public class VaultStateService
         Vault.Inheritance ??= new InheritanceSimulation();
         Vault.ReportConfig ??= new PdfReportConfig();
         Vault.GenevaTax ??= new GenevaTaxSimulation();
+        VaultRevision++;
         await ApplyThemeAsync();
         await PersistAsync();
     }

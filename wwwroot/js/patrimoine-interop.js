@@ -405,21 +405,30 @@ window.patrimoineInterop = (() => {
         }
     }
 
+    let _cachedDirHandle = null;
+
     async function getSavedDirHandle() {
+        if (_cachedDirHandle) return _cachedDirHandle;
         try {
             const db = await openDb();
-            return await new Promise((resolve, reject) => {
+            const h = await new Promise((resolve, reject) => {
                 const tx = db.transaction(STORE_NAME, 'readonly');
                 const req = tx.objectStore(STORE_NAME).get(ICLOUD_DIR_KEY);
                 req.onsuccess = () => resolve(req.result || null);
                 req.onerror = () => reject(req.error);
             });
+            _cachedDirHandle = h;
+            return h;
         } catch {
             return null;
         }
     }
 
+    // Preload saved folder handle at startup so 1-click import never loses browser user-gesture
+    getSavedDirHandle().catch(() => {});
+
     async function saveDirHandle(handle) {
+        _cachedDirHandle = handle || null;
         try {
             const db = await openDb();
             await new Promise((resolve, reject) => {
@@ -485,35 +494,70 @@ window.patrimoineInterop = (() => {
             input.accept = '.bin,.patrimoine,.json,application/octet-stream';
             input.style.display = 'none';
             let settled = false;
-            const cleanup = () => { if (input.parentNode) input.parentNode.removeChild(input); };
-            input.addEventListener('change', async () => {
+            const finish = (result) => {
                 if (settled) return;
                 settled = true;
+                window.removeEventListener('focus', onWindowFocus);
+                if (input.parentNode) input.parentNode.removeChild(input);
+                resolve(result);
+            };
+            const onWindowFocus = () => {
+                // If user cancelled the native picker without firing 'cancel', settle cleanly after focus returns
+                setTimeout(() => {
+                    if (!settled && (!input.files || input.files.length === 0)) {
+                        finish({ status: 'cancelled', fileName: '', content: '', source: '' });
+                    }
+                }, 600);
+            };
+            input.addEventListener('change', async () => {
                 const file = input.files && input.files[0];
-                cleanup();
-                if (!file) { resolve({ status: 'cancelled', fileName: '', content: '', source: '' }); return; }
+                if (!file) { finish({ status: 'cancelled', fileName: '', content: '', source: '' }); return; }
                 try {
                     const text = await file.text();
-                    resolve({ status: 'ok', fileName: file.name, content: text, source: 'picker' });
+                    finish({ status: 'ok', fileName: file.name, content: text, source: 'picker' });
                 } catch {
-                    resolve({ status: 'error', fileName: file.name, content: '', source: '' });
+                    finish({ status: 'error', fileName: file.name, content: '', source: '' });
                 }
             });
             input.addEventListener('cancel', () => {
-                if (settled) return;
-                settled = true;
-                cleanup();
-                resolve({ status: 'cancelled', fileName: '', content: '', source: '' });
+                finish({ status: 'cancelled', fileName: '', content: '', source: '' });
             });
             document.body.appendChild(input);
+            window.addEventListener('focus', onWindowFocus);
             input.click();
         });
     }
 
-    async function quickImportFromICloud() {
-        if (typeof window.showDirectoryPicker === 'function') {
+    async function pickFileViaOpenPickerOrInput() {
+        if (typeof window.showOpenFilePicker === 'function') {
             try {
-                const dirHandle = await getSavedDirHandle();
+                const [fileHandle] = await window.showOpenFilePicker({
+                    id: 'patrimoine-icloud-import',
+                    multiple: false,
+                    types: [{
+                        description: 'Coffre chiffré Patrimoine (.bin)',
+                        accept: { 'application/octet-stream': ['.bin', '.patrimoine', '.json'] }
+                    }]
+                });
+                const file = await fileHandle.getFile();
+                const text = await file.text();
+                return { status: 'ok', fileName: file.name, content: text, source: 'picker' };
+            } catch (e) {
+                if (e && e.name === 'AbortError') return { status: 'cancelled', fileName: '', content: '', source: '' };
+            }
+        }
+        return await pickFileViaInput();
+    }
+
+    function quickImportFromICloud() {
+        // Fast synchronous path when no saved directory handle exists (preserves browser user-gesture!)
+        if (!_cachedDirHandle) {
+            return pickFileViaOpenPickerOrInput();
+        }
+
+        return (async () => {
+            try {
+                const dirHandle = _cachedDirHandle;
                 if (dirHandle && (await ensureDirPermission(dirHandle, 'read'))) {
                     const patBacFiles = [];
                     const patLegacyFiles = [];
@@ -535,8 +579,8 @@ window.patrimoineInterop = (() => {
             } catch (e) {
                 if (e && e.name === 'AbortError') return { status: 'cancelled', fileName: '', content: '', source: '' };
             }
-        }
-        return await pickFileViaInput();
+            return await pickFileViaOpenPickerOrInput();
+        })();
     }
 
     function getQuickBackupPassphrase() {
