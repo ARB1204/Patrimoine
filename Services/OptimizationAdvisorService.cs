@@ -33,6 +33,12 @@ public record SciExitStrategyComparison(
     decimal ShareSaleNetFrEur,
     decimal ShareSaleDiscountEur,
     decimal BreakEvenDiscountPercent,
+    decimal BreakEvenDiscountFrPercent,
+    decimal BreakEvenDiscountChPercent,
+    decimal DeltaTotalEur,
+    decimal DeltaFrEur,
+    decimal DeltaChEur,
+    decimal DeltaChChf,
     decimal CcaTaxFreeEur,
     bool ShareSaleIsBetter
 );
@@ -120,8 +126,15 @@ public class OptimizationAdvisorService
             var cashChf = _currency.Convert(snap.CashBalance, acc.Currency, "CHF", vault.ExchangeRates);
             if (cashChf > 0m)
             {
-                totalCashChf += cashChf;
                 if (CurrencyService.Normalize(acc.Currency) != "CHF") nonChfChf += cashChf;
+
+                // Only count checking / current accounts (Comptes courants) as available idle cash
+                var typeNameLower = (def.Name ?? string.Empty).ToLowerInvariant();
+                var isCheckingAccount = acc.EffectiveTypeId.Equals(nameof(AccountType.BankCash), StringComparison.OrdinalIgnoreCase)
+                                        || typeNameLower.Contains("courant")
+                                        || typeNameLower.Contains("checking");
+                if (isCheckingAccount)
+                    totalCashChf += cashChf;
             }
 
             if (def.EffectiveAssetClass != AssetClass.RealEstate)
@@ -211,8 +224,8 @@ public class OptimizationAdvisorService
             recs.Add(new AdvisorRecommendation(
                 "Placements",
                 excessCashChf >= 100_000m ? "high" : "medium",
-                $"Liquidités excédentaires : {DisplayLabels.FormatCompactMoney(excessCashChf, "CHF")}",
-                $"Au-delà de votre matelas de sécurité ({inputs.SafetyBufferMonths} mois = {DisplayLabels.FormatCompactMoney(targetBufferChf, "CHF")}), ce cash subit l'inflation. Déployé à {inputs.CashOpportunityReturnPercent:0.0}%/an (ETF/obligations/rachat LPP), il générerait ~{DisplayLabels.FormatMoney(oppGain, "CHF")}/an.",
+                $"Liquidités excédentaires (comptes courants) : {DisplayLabels.FormatCompactMoney(excessCashChf, "CHF")}",
+                $"Sur vos comptes courants uniquement, au-delà de votre matelas de sécurité ({inputs.SafetyBufferMonths} mois = {DisplayLabels.FormatCompactMoney(targetBufferChf, "CHF")}), ce cash subit l'inflation. Déployé à {inputs.CashOpportunityReturnPercent:0.0}%/an (ETF/obligations/rachat LPP), il générerait ~{DisplayLabels.FormatMoney(oppGain, "CHF")}/an.",
                 oppGain,
                 "comptes",
                 "Optimiser liquidités"
@@ -277,28 +290,32 @@ public class OptimizationAdvisorService
         }
 
         // --- 2. STRATÉGIES DE SORTIE SCI (IS FRANCE · FR / CH) ---
-        var sciComp = CompareSciExitStrategies(sciSim, inputs.SciShareSaleDiscountPercent);
+        var sciComp = CompareSciExitStrategies(sciSim, inputs.SciShareSaleDiscountPercent, vault.ExchangeRates);
         if (sciComp.ShareSaleIsBetter)
         {
-            var diffEur = sciComp.ShareSaleNetTotalEur - sciComp.AssetSaleNetTotalEur;
+            var diffEur = sciComp.DeltaTotalEur;
             var diffChf = _currency.Convert(diffEur, "EUR", "CHF", vault.ExchangeRates);
+            var frSign = sciComp.DeltaFrEur >= 0m ? "+" : "";
+            var chSign = sciComp.DeltaChEur >= 0m ? "+" : "";
             recs.Add(new AdvisorRecommendation(
                 "SCI",
                 "high",
                 $"Cession des parts SCI plus rentable (+{DisplayLabels.FormatCompactMoney(diffEur, "EUR")})",
-                $"Avec une décote acheteur de {inputs.SciShareSaleDiscountPercent:0.#}%, vendre directement les parts de la SCI évite l'IS sur la plus-value latente dans la société. La cession de parts reste gagnante tant que la décote négociée reste inférieure à {sciComp.BreakEvenDiscountPercent:0.1}%.",
-                Math.Round(diffChf / 5m, 0), // annualized over 5y planning horizon
+                $"Avec une décote acheteur de {inputs.SciShareSaleDiscountPercent:0.#}% : impact 🇫🇷 Associé France {frSign}{DisplayLabels.FormatCompactMoney(sciComp.DeltaFrEur, "EUR")} · 🇨🇭 Associé Genève {chSign}{DisplayLabels.FormatCompactMoney(sciComp.DeltaChEur, "EUR")} (≈ {chSign}{DisplayLabels.FormatCompactMoney(sciComp.DeltaChChf, "CHF")}). Point mort décote : {sciComp.BreakEvenDiscountPercent:0.1}% global ({sciComp.BreakEvenDiscountFrPercent:0.1}% FR / {sciComp.BreakEvenDiscountChPercent:0.1}% GE).",
+                Math.Round(diffChf / 5m, 0),
                 "sci-exit",
                 "Ajuster simulation SCI"
             ));
         }
         else
         {
+            var frSign = sciComp.DeltaFrEur >= 0m ? "+" : "";
+            var chSign = sciComp.DeltaChEur >= 0m ? "+" : "";
             recs.Add(new AdvisorRecommendation(
                 "SCI",
                 "info",
                 $"Vente de l'immeuble préférable si la décote parts dépasse {sciComp.BreakEvenDiscountPercent:0.1}%",
-                $"La vente directe du bien + remboursement des CCA en franchise d'impôt ({DisplayLabels.FormatCompactMoney(sciComp.CcaTaxFreeEur, "EUR")}) surpasse la vente de parts dès que l'acheteur exige plus de {sciComp.BreakEvenDiscountPercent:0.1}% de décote pour reprendre la fiscalité latente IS.",
+                $"À {inputs.SciShareSaleDiscountPercent:0.#}% de décote, la cession de parts varie de {frSign}{DisplayLabels.FormatCompactMoney(sciComp.DeltaFrEur, "EUR")} (🇫🇷 FR) et {chSign}{DisplayLabels.FormatCompactMoney(sciComp.DeltaChEur, "EUR")} (🇨🇭 GE). La vente directe + remboursement des CCA à 0% ({DisplayLabels.FormatCompactMoney(sciComp.CcaTaxFreeEur, "EUR")}) est préférable au-delà de {sciComp.BreakEvenDiscountPercent:0.1}% de décote.",
                 0m,
                 "sci-exit",
                 "Ouvrir simulateur SCI"
@@ -453,7 +470,7 @@ public class OptimizationAdvisorService
         );
     }
 
-    private static SciExitStrategyComparison CompareSciExitStrategies(SciExitSimulation s, decimal shareDiscountPct)
+    private SciExitStrategyComparison CompareSciExitStrategies(SciExitSimulation s, decimal shareDiscountPct, IReadOnlyList<ExchangeRate> rates)
     {
         // Scenario 1: Asset sale + liquidation (exact SciExit formula)
         var vnc = Math.Max(0m, (s.PurchasePrice + s.AcquisitionAndWorks) - s.AccumulatedDepreciation);
@@ -504,16 +521,27 @@ public class OptimizationAdvisorService
 
         var shareNetTotal = ComputeShareSaleNet(shareDiscountPct, out var shareFrNet, out var shareChNet);
 
-        // Find break-even discount percentage via binary search (0%..45%)
-        decimal lo = 0m, hi = 45m;
-        for (int iter = 0; iter < 18; iter++)
+        // Find break-even discount percentages (Total, FR, CH) via binary search (0%..45%)
+        decimal FindBreakEven(Func<decimal, decimal> getter, decimal target)
         {
-            var mid = (lo + hi) / 2m;
-            var netAtMid = ComputeShareSaleNet(mid, out _, out _);
-            if (netAtMid >= assetNetTotal) lo = mid;
-            else hi = mid;
+            decimal lo = 0m, hi = 45m;
+            for (int iter = 0; iter < 18; iter++)
+            {
+                var mid = (lo + hi) / 2m;
+                if (getter(mid) >= target) lo = mid;
+                else hi = mid;
+            }
+            return Math.Round((lo + hi) / 2m, 1);
         }
-        var breakEven = Math.Round((lo + hi) / 2m, 1);
+
+        var breakEven = FindBreakEven(d => ComputeShareSaleNet(d, out _, out _), assetNetTotal);
+        var breakEvenFr = FindBreakEven(d => { ComputeShareSaleNet(d, out var f, out _); return f; }, frNet);
+        var breakEvenCh = FindBreakEven(d => { ComputeShareSaleNet(d, out _, out var c); return c; }, chNet);
+
+        var deltaTotal = Math.Round(shareNetTotal - assetNetTotal, 0);
+        var deltaFr = Math.Round(shareFrNet - frNet, 0);
+        var deltaCh = Math.Round(shareChNet - chNet, 0);
+        var deltaChChf = Math.Round(_currency.Convert(deltaCh, "EUR", "CHF", rates), 0);
 
         return new SciExitStrategyComparison(
             AssetSaleNetTotalEur: Math.Round(assetNetTotal, 0),
@@ -525,6 +553,12 @@ public class OptimizationAdvisorService
             ShareSaleNetFrEur: Math.Round(shareFrNet, 0),
             ShareSaleDiscountEur: Math.Round(s.SalePrice * (Math.Clamp(shareDiscountPct, 0m, 50m) / 100m), 0),
             BreakEvenDiscountPercent: breakEven,
+            BreakEvenDiscountFrPercent: breakEvenFr,
+            BreakEvenDiscountChPercent: breakEvenCh,
+            DeltaTotalEur: deltaTotal,
+            DeltaFrEur: deltaFr,
+            DeltaChEur: deltaCh,
+            DeltaChChf: deltaChChf,
             CcaTaxFreeEur: Math.Round(totalCca, 0),
             ShareSaleIsBetter: shareNetTotal > assetNetTotal
         );
