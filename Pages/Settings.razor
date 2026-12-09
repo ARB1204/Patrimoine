@@ -230,6 +230,23 @@
             <input class="input" type="password" @bind="_settings.TwelveDataApiKey" placeholder="Collez votre clé API Twelve Data" />
         </div>
 
+        <div class="field" style="margin-top:12px;">
+            <label>Clé API EODHD (optionnelle — TSX, SIX, Europe, ISIN · gratuit 20/j sur eodhd.com)</label>
+            <input class="input" type="password" @bind="_settings.EodhdApiKey" placeholder="Collez votre clé API EODHD" />
+        </div>
+
+        <div class="field" style="margin-top:12px;">
+            <label>URL Proxy Yahoo Finance (optionnelle — Cloudflare Worker gratuit, 100 % des places mondiales)</label>
+            <input class="input" type="url" @bind="_settings.YahooProxyUrl" placeholder="https://patrimoine-yahoo.votre-compte.workers.dev" />
+            <details style="margin-top:6px; font-size:11.5px; color:var(--text-muted);">
+                <summary style="cursor:pointer; color:var(--accent); font-weight:600;">Voir le script Cloudflare Worker (100 % gratuit, 2 min)</summary>
+                <p style="margin:6px 0;">
+                    1. Créez un Worker gratuit sur <strong>dash.cloudflare.com → Workers &amp; Pages → Create Worker</strong>.<br />
+                    2. Collez le fichier <code>cloudflare-worker/yahoo-proxy.js</code> du dépôt, cliquez <strong>Deploy</strong>, puis copiez l'URL <code>https://…workers.dev</code> ci-dessus.
+                </p>
+            </details>
+        </div>
+
         <div class="btn-row" style="margin-top:16px;">
             <button class="btn btn-primary" @onclick="SaveSettings">Enregistrer les réglages</button>
         </div>
@@ -323,7 +340,7 @@
     </div>
 
     <p style="font-size:13px; color:var(--text-muted); margin-top:0;">
-        Met à jour en un clic les <strong>taux de change BCE</strong>, le <strong>Bitcoin (BTC/XBT)</strong>, l'<strong>Or physique (1 kg / oz)</strong> et les <strong>titres ISIN</strong> selon la source choisie pour chaque instrument (<strong>Gemini par défaut</strong>, Finnhub ou Twelve Data).
+        Met à jour en un clic les <strong>taux de change BCE</strong>, le <strong>Bitcoin (BTC/XBT)</strong>, l'<strong>Or physique (1 kg / oz)</strong> et les <strong>titres ISIN/Symboles</strong> selon la source choisie pour chaque instrument (<strong>Gemini par défaut</strong>, <strong>EODHD</strong>, <strong>Yahoo Finance</strong>, Finnhub ou Twelve Data).
         <strong>Si un cours n'est pas trouvé, son prix précédent est conservé inchangé.</strong>
     </p>
 
@@ -397,6 +414,8 @@
                                         <option value="Spot">Spot gratuit</option>
                                     }
                                     <option value="Gemini">Gemini @(r.Kind == TrackedAssetKind.Isin ? "(défaut)" : "")</option>
+                                    <option value="Eodhd">EODHD</option>
+                                    <option value="Yahoo">Yahoo Finance</option>
                                     <option value="Finnhub">Finnhub</option>
                                     <option value="TwelveData">Twelve Data</option>
                                 </select>
@@ -544,6 +563,8 @@
             AiModel = s.AiModel,
             FinnhubApiKey = s.FinnhubApiKey,
             TwelveDataApiKey = s.TwelveDataApiKey,
+            EodhdApiKey = s.EodhdApiKey,
+            YahooProxyUrl = s.YahooProxyUrl,
             InstrumentPriceSources = new Dictionary<string, string>(s.InstrumentPriceSources ?? new(), StringComparer.OrdinalIgnoreCase),
             InstrumentTickers = new Dictionary<string, string>(s.InstrumentTickers ?? new(), StringComparer.OrdinalIgnoreCase),
             Theme = s.Theme,

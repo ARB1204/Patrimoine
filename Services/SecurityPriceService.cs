@@ -249,10 +249,14 @@ public class SecurityPriceService
         var spotRows = rows.Where(r => r.Source.Equals("Spot", StringComparison.OrdinalIgnoreCase)).ToList();
         var finnhubRows = rows.Where(r => r.Source.Equals("Finnhub", StringComparison.OrdinalIgnoreCase)).ToList();
         var twelveRows = rows.Where(r => r.Source.Equals("TwelveData", StringComparison.OrdinalIgnoreCase)).ToList();
+        var eodhdRows = rows.Where(r => r.Source.Equals("Eodhd", StringComparison.OrdinalIgnoreCase)).ToList();
+        var yahooRows = rows.Where(r => r.Source.Equals("Yahoo", StringComparison.OrdinalIgnoreCase)).ToList();
         var geminiRows = rows.Where(r => r.Source.Equals("Gemini", StringComparison.OrdinalIgnoreCase)
             || (!r.Source.Equals("Spot", StringComparison.OrdinalIgnoreCase)
                 && !r.Source.Equals("Finnhub", StringComparison.OrdinalIgnoreCase)
-                && !r.Source.Equals("TwelveData", StringComparison.OrdinalIgnoreCase))).ToList();
+                && !r.Source.Equals("TwelveData", StringComparison.OrdinalIgnoreCase)
+                && !r.Source.Equals("Eodhd", StringComparison.OrdinalIgnoreCase)
+                && !r.Source.Equals("Yahoo", StringComparison.OrdinalIgnoreCase))).ToList();
 
         // 1. Free Spot APIs (Bitcoin: CoinGecko/Coinbase, Gold: GoldPrice.org/PAXG)
         var btcRows = spotRows.Where(r => r.Kind == TrackedAssetKind.Bitcoin).ToList();
@@ -396,7 +400,87 @@ public class SecurityPriceService
             }
         }
 
-        // 4. Gemini Search Grounding (default for ISIN securities)
+        // 4. EODHD (per-instrument selection — native CORS + ISIN/TSX/SIX/EU/US)
+        if (eodhdRows.Count > 0)
+        {
+            if (!string.IsNullOrWhiteSpace(settings.EodhdApiKey))
+            {
+                try
+                {
+                    var (eodUpdated, unresolved) = await FetchViaEodhdAsync(eodhdRows, settings.EodhdApiKey.Trim(), effectiveRates);
+                    totalUpdated += eodUpdated;
+                    foreach (var r in unresolved)
+                    {
+                        r.NewPrice = r.PreviousPrice;
+                        r.Updated = false;
+                        if (string.IsNullOrWhiteSpace(r.Status) || r.Status == "Cours actuel")
+                            r.Status = "EODHD : non trouvé (essayez ex. TRI.TO)";
+                    }
+                }
+                catch (Exception ex)
+                {
+                    foreach (var r in eodhdRows)
+                    {
+                        r.NewPrice = r.PreviousPrice;
+                        r.Updated = false;
+                        r.Status = "EODHD indisponible";
+                    }
+                    notes.Add($"EODHD indisponible ({ex.Message})");
+                }
+            }
+            else
+            {
+                foreach (var r in eodhdRows)
+                {
+                    r.NewPrice = r.PreviousPrice;
+                    r.Updated = false;
+                    r.Status = "Clé EODHD requise";
+                }
+                notes.Add("Clé EODHD manquante");
+            }
+        }
+
+        // 5. Yahoo Finance via personal Cloudflare Worker proxy
+        if (yahooRows.Count > 0)
+        {
+            if (!string.IsNullOrWhiteSpace(settings.YahooProxyUrl))
+            {
+                try
+                {
+                    var (yhUpdated, unresolved) = await FetchViaYahooProxyAsync(yahooRows, settings.YahooProxyUrl.Trim().TrimEnd('/'), effectiveRates);
+                    totalUpdated += yhUpdated;
+                    foreach (var r in unresolved)
+                    {
+                        r.NewPrice = r.PreviousPrice;
+                        r.Updated = false;
+                        if (string.IsNullOrWhiteSpace(r.Status) || r.Status == "Cours actuel")
+                            r.Status = "Yahoo : non trouvé (essayez ex. TRI.TO)";
+                    }
+                }
+                catch (Exception ex)
+                {
+                    foreach (var r in yahooRows)
+                    {
+                        r.NewPrice = r.PreviousPrice;
+                        r.Updated = false;
+                        r.Status = "Proxy Yahoo indisponible";
+                    }
+                    notes.Add($"Proxy Yahoo indisponible ({ex.Message})");
+                }
+            }
+            else
+            {
+                foreach (var r in yahooRows)
+                {
+                    r.NewPrice = r.PreviousPrice;
+                    r.Updated = false;
+                    r.Status = "URL Proxy Yahoo requise";
+                }
+                notes.Add("URL Proxy Yahoo manquante");
+            }
+        }
+
+        // 6. Gemini Search Grounding (default for ISIN securities)
         if (geminiRows.Count > 0)
         {
             if (!string.IsNullOrWhiteSpace(settings.AiApiKey) && settings.AiProvider == "Gemini")
@@ -908,6 +992,367 @@ public class SecurityPriceService
             return (0m, ex.Message);
         }
         return (0m, null);
+    }
+
+    /// <summary>
+    /// Fetches live/EOD prices via EODHD (https://eodhd.com, CORS-friendly, supports TSX .TO, SIX .SW, Euronext .PA, US .US, and ISIN search).
+    /// </summary>
+    private async Task<(int UpdatedCount, List<IsinPriceRow> Unresolved)> FetchViaEodhdAsync(
+        List<IsinPriceRow> rows,
+        string apiKey,
+        IReadOnlyList<ExchangeRate> rates)
+    {
+        int updatedCount = 0;
+        var unresolved = new List<IsinPriceRow>();
+
+        foreach (var r in rows)
+        {
+            decimal price = 0m;
+            string matchedSymbol = string.Empty;
+            string? lastErr = null;
+            var curr = CurrencyService.Normalize(r.Currency);
+
+            if (r.Kind == TrackedAssetKind.Bitcoin)
+            {
+                var (usd, err) = await FetchEodhdQuoteAsync("BTC-USD.CC", apiKey);
+                if (usd > 0m)
+                {
+                    price = _currency.Convert(usd, "USD", curr, rates);
+                    matchedSymbol = "BTC-USD.CC";
+                }
+                else lastErr = err;
+            }
+            else if (r.Kind == TrackedAssetKind.Gold)
+            {
+                var (ozUsd, err) = await FetchEodhdQuoteAsync("XAUUSD.FOREX", apiKey);
+                if (ozUsd > 0m)
+                {
+                    var ozCurr = _currency.Convert(ozUsd, "USD", curr, rates);
+                    price = ozCurr * (r.GramsPerUnit / TroyOunceGrams);
+                    matchedSymbol = "XAUUSD.FOREX";
+                }
+                else lastErr = err;
+            }
+            else
+            {
+                var candidates = BuildDotExchangeCandidates(r, defaultUsSuffix: ".US");
+
+                // Native ISIN lookup via EODHD /api/search/{ISIN}
+                if (!string.IsNullOrWhiteSpace(r.Isin))
+                {
+                    var found = await SearchEodhdSymbolAsync(r.Isin, curr, apiKey);
+                    if (!string.IsNullOrWhiteSpace(found) && !candidates.Contains(found, StringComparer.OrdinalIgnoreCase))
+                        candidates.Add(found);
+                }
+
+                foreach (var code in candidates.Distinct(StringComparer.OrdinalIgnoreCase))
+                {
+                    var (q, err) = await FetchEodhdQuoteAsync(code, apiKey);
+                    if (q > 0m)
+                    {
+                        price = q;
+                        matchedSymbol = code;
+                        break;
+                    }
+                    if (!string.IsNullOrWhiteSpace(err)) lastErr = err;
+                }
+            }
+
+            if (price > 0m)
+            {
+                r.NewPrice = Math.Round(price, r.Kind == TrackedAssetKind.Isin ? 4 : 2);
+                r.Updated = r.NewPrice != r.PreviousPrice;
+                r.Status = r.Updated ? $"EODHD ({matchedSymbol}) ✓" : $"EODHD ({matchedSymbol}) inchangé";
+                if (r.Updated) updatedCount++;
+            }
+            else
+            {
+                if (!string.IsNullOrWhiteSpace(lastErr))
+                    r.Status = $"EODHD : {lastErr}";
+                unresolved.Add(r);
+            }
+        }
+
+        return (updatedCount, unresolved);
+    }
+
+    private async Task<string?> SearchEodhdSymbolAsync(string query, string expectedCurrency, string apiKey)
+    {
+        try
+        {
+            var url = $"https://eodhd.com/api/search/{Uri.EscapeDataString(query)}?api_token={Uri.EscapeDataString(apiKey)}&fmt=json&limit=8";
+            using var resp = await _http.GetAsync(url);
+            if (!resp.IsSuccessStatusCode) return null;
+
+            var body = await resp.Content.ReadAsStringAsync();
+            using var doc = JsonDocument.Parse(body);
+            if (doc.RootElement.ValueKind != JsonValueKind.Array) return null;
+
+            string? fallback = null;
+            foreach (var item in doc.RootElement.EnumerateArray())
+            {
+                var code = item.TryGetProperty("Code", out var cEl) ? cEl.GetString()?.Trim() : null;
+                var exch = item.TryGetProperty("Exchange", out var eEl) ? eEl.GetString()?.Trim() : null;
+                var itemCurr = item.TryGetProperty("Currency", out var cuEl) ? cuEl.GetString()?.Trim().ToUpperInvariant() : null;
+                if (string.IsNullOrWhiteSpace(code) || string.IsNullOrWhiteSpace(exch)) continue;
+
+                var full = $"{code}.{exch}";
+                fallback ??= full;
+                if (itemCurr == expectedCurrency)
+                    return full;
+            }
+            return fallback;
+        }
+        catch { return null; }
+    }
+
+    private async Task<(decimal Price, string? Error)> FetchEodhdQuoteAsync(string code, string apiKey)
+    {
+        try
+        {
+            // 1. Try real-time endpoint first
+            var rtUrl = $"https://eodhd.com/api/real-time/{Uri.EscapeDataString(code)}?api_token={Uri.EscapeDataString(apiKey)}&fmt=json";
+            using var rtResp = await _http.GetAsync(rtUrl);
+            if ((int)rtResp.StatusCode == 401 || (int)rtResp.StatusCode == 403)
+                return (0m, "Clé API invalide ou quota dépassé");
+            if ((int)rtResp.StatusCode == 402)
+                return (0m, "Limite quotidienne atteinte");
+
+            if (rtResp.IsSuccessStatusCode)
+            {
+                var body = await rtResp.Content.ReadAsStringAsync();
+                using var doc = JsonDocument.Parse(body);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object)
+                {
+                    var closeVal = TryReadFlexibleDecimal(doc.RootElement, "close");
+                    if (closeVal > 0m) return (closeVal, null);
+                    var prevVal = TryReadFlexibleDecimal(doc.RootElement, "previousClose");
+                    if (prevVal > 0m) return (prevVal, null);
+                }
+            }
+
+            // 2. Fallback to latest EOD close (works on free tier for all global exchanges!)
+            var eodUrl = $"https://eodhd.com/api/eod/{Uri.EscapeDataString(code)}?api_token={Uri.EscapeDataString(apiKey)}&fmt=json&order=d&limit=1";
+            using var eodResp = await _http.GetAsync(eodUrl);
+            if (eodResp.IsSuccessStatusCode)
+            {
+                var body = await eodResp.Content.ReadAsStringAsync();
+                using var doc = JsonDocument.Parse(body);
+                if (doc.RootElement.ValueKind == JsonValueKind.Array && doc.RootElement.GetArrayLength() > 0)
+                {
+                    var first = doc.RootElement[0];
+                    var closeVal = TryReadFlexibleDecimal(first, "close");
+                    if (closeVal > 0m) return (closeVal, null);
+                }
+            }
+            else
+            {
+                return (0m, $"HTTP {(int)eodResp.StatusCode}");
+            }
+        }
+        catch (Exception ex)
+        {
+            return (0m, ex.Message);
+        }
+        return (0m, null);
+    }
+
+    /// <summary>
+    /// Fetches live prices via Yahoo Finance through the user's personal Cloudflare Worker CORS proxy.
+    /// Supports worldwide exchanges (TSX .TO, SIX .SW, Euronext .PA, US, ETFs, BTC-CHF, GC=F Gold) for free.
+    /// </summary>
+    private async Task<(int UpdatedCount, List<IsinPriceRow> Unresolved)> FetchViaYahooProxyAsync(
+        List<IsinPriceRow> rows,
+        string proxyBaseUrl,
+        IReadOnlyList<ExchangeRate> rates)
+    {
+        int updatedCount = 0;
+        var unresolved = new List<IsinPriceRow>();
+
+        foreach (var r in rows)
+        {
+            decimal price = 0m;
+            string matchedSymbol = string.Empty;
+            string? lastErr = null;
+            var curr = CurrencyService.Normalize(r.Currency);
+
+            if (r.Kind == TrackedAssetKind.Bitcoin)
+            {
+                var directSym = !string.IsNullOrWhiteSpace(r.TickerOverride) ? r.TickerOverride.Trim() : $"BTC-{curr}";
+                var (q, err) = await FetchYahooProxyQuoteAsync(proxyBaseUrl, directSym);
+                if (q > 0m)
+                {
+                    price = q;
+                    matchedSymbol = directSym;
+                }
+                else
+                {
+                    var (usd, err2) = await FetchYahooProxyQuoteAsync(proxyBaseUrl, "BTC-USD");
+                    if (usd > 0m)
+                    {
+                        price = _currency.Convert(usd, "USD", curr, rates);
+                        matchedSymbol = "BTC-USD";
+                    }
+                    else lastErr = err2 ?? err;
+                }
+            }
+            else if (r.Kind == TrackedAssetKind.Gold)
+            {
+                var (ozUsd, err) = await FetchYahooProxyQuoteAsync(proxyBaseUrl, "GC=F");
+                if (ozUsd > 0m)
+                {
+                    var ozCurr = _currency.Convert(ozUsd, "USD", curr, rates);
+                    price = ozCurr * (r.GramsPerUnit / TroyOunceGrams);
+                    matchedSymbol = "GC=F";
+                }
+                else lastErr = err;
+            }
+            else
+            {
+                var candidates = BuildDotExchangeCandidates(r, defaultUsSuffix: "");
+
+                if (!string.IsNullOrWhiteSpace(r.Isin))
+                {
+                    var found = await SearchYahooProxySymbolAsync(proxyBaseUrl, r.Isin, curr);
+                    if (!string.IsNullOrWhiteSpace(found) && !candidates.Contains(found, StringComparer.OrdinalIgnoreCase))
+                        candidates.Add(found);
+                }
+
+                foreach (var sym in candidates.Distinct(StringComparer.OrdinalIgnoreCase))
+                {
+                    var (q, err) = await FetchYahooProxyQuoteAsync(proxyBaseUrl, sym);
+                    if (q > 0m)
+                    {
+                        price = q;
+                        matchedSymbol = sym;
+                        break;
+                    }
+                    if (!string.IsNullOrWhiteSpace(err)) lastErr = err;
+                }
+            }
+
+            if (price > 0m)
+            {
+                r.NewPrice = Math.Round(price, r.Kind == TrackedAssetKind.Isin ? 4 : 2);
+                r.Updated = r.NewPrice != r.PreviousPrice;
+                r.Status = r.Updated ? $"Yahoo ({matchedSymbol}) ✓" : $"Yahoo ({matchedSymbol}) inchangé";
+                if (r.Updated) updatedCount++;
+            }
+            else
+            {
+                if (!string.IsNullOrWhiteSpace(lastErr))
+                    r.Status = $"Yahoo : {lastErr}";
+                unresolved.Add(r);
+            }
+        }
+
+        return (updatedCount, unresolved);
+    }
+
+    private async Task<string?> SearchYahooProxySymbolAsync(string proxyBaseUrl, string query, string expectedCurrency)
+    {
+        try
+        {
+            var url = $"{proxyBaseUrl}/search?q={Uri.EscapeDataString(query)}";
+            using var resp = await _http.GetAsync(url);
+            if (!resp.IsSuccessStatusCode) return null;
+
+            var body = await resp.Content.ReadAsStringAsync();
+            using var doc = JsonDocument.Parse(body);
+            if (!doc.RootElement.TryGetProperty("quotes", out var quotes) || quotes.ValueKind != JsonValueKind.Array)
+                return null;
+
+            var symbols = new List<string>();
+            foreach (var item in quotes.EnumerateArray())
+            {
+                var sym = item.TryGetProperty("symbol", out var sEl) ? sEl.GetString()?.Trim() : null;
+                if (!string.IsNullOrWhiteSpace(sym)) symbols.Add(sym);
+            }
+            if (symbols.Count == 0) return null;
+
+            var preferred = expectedCurrency switch
+            {
+                "CAD" => symbols.FirstOrDefault(s => s.EndsWith(".TO", StringComparison.OrdinalIgnoreCase)),
+                "CHF" => symbols.FirstOrDefault(s => s.EndsWith(".SW", StringComparison.OrdinalIgnoreCase)),
+                "EUR" => symbols.FirstOrDefault(s => s.EndsWith(".PA", StringComparison.OrdinalIgnoreCase)
+                                                  || s.EndsWith(".DE", StringComparison.OrdinalIgnoreCase)
+                                                  || s.EndsWith(".AS", StringComparison.OrdinalIgnoreCase)),
+                "GBP" => symbols.FirstOrDefault(s => s.EndsWith(".L", StringComparison.OrdinalIgnoreCase)),
+                "USD" => symbols.FirstOrDefault(s => !s.Contains('.')),
+                _ => null
+            };
+            return preferred ?? symbols[0];
+        }
+        catch { return null; }
+    }
+
+    private async Task<(decimal Price, string? Error)> FetchYahooProxyQuoteAsync(string proxyBaseUrl, string symbol)
+    {
+        try
+        {
+            var url = $"{proxyBaseUrl}/quote?symbol={Uri.EscapeDataString(symbol)}";
+            using var resp = await _http.GetAsync(url);
+            if (!resp.IsSuccessStatusCode)
+                return (0m, $"HTTP {(int)resp.StatusCode}");
+
+            var body = await resp.Content.ReadAsStringAsync();
+            using var doc = JsonDocument.Parse(body);
+            if (doc.RootElement.TryGetProperty("chart", out var chart)
+                && chart.TryGetProperty("result", out var results)
+                && results.ValueKind == JsonValueKind.Array
+                && results.GetArrayLength() > 0
+                && results[0].TryGetProperty("meta", out var meta))
+            {
+                var reg = TryReadFlexibleDecimal(meta, "regularMarketPrice");
+                if (reg > 0m) return (reg, null);
+                var prev = TryReadFlexibleDecimal(meta, "chartPreviousClose");
+                if (prev > 0m) return (prev, null);
+            }
+        }
+        catch (Exception ex)
+        {
+            return (0m, ex.Message);
+        }
+        return (0m, null);
+    }
+
+    private static List<string> BuildDotExchangeCandidates(IsinPriceRow r, string defaultUsSuffix)
+    {
+        var candidates = new List<string>();
+        var ov = r.TickerOverride?.Trim().ToUpperInvariant();
+        if (!string.IsNullOrWhiteSpace(ov))
+        {
+            if (ov.EndsWith(":TSX", StringComparison.OrdinalIgnoreCase)) candidates.Add(ov[..^4] + ".TO");
+            else if (ov.EndsWith(":SIX", StringComparison.OrdinalIgnoreCase)) candidates.Add(ov[..^4] + ".SW");
+            else if (ov.EndsWith(":EPA", StringComparison.OrdinalIgnoreCase)) candidates.Add(ov[..^4] + ".PA");
+            else if (ov.EndsWith(":LSE", StringComparison.OrdinalIgnoreCase)) candidates.Add(ov[..^4] + ".L");
+            else if (!ov.Contains('.') && !string.IsNullOrEmpty(defaultUsSuffix)) candidates.Add(ov + defaultUsSuffix);
+            candidates.Add(ov);
+        }
+
+        var rawSym = r.Symbol?.Trim().ToUpperInvariant();
+        var curr = CurrencyService.Normalize(r.Currency);
+        if (!string.IsNullOrWhiteSpace(rawSym))
+        {
+            if (!rawSym.Contains('.'))
+            {
+                if (curr == "CAD") candidates.Add($"{rawSym}.TO");
+                else if (curr == "CHF") candidates.Add($"{rawSym}.SW");
+                else if (curr == "GBP") candidates.Add($"{rawSym}.L");
+                else if (curr == "USD" && !string.IsNullOrEmpty(defaultUsSuffix)) candidates.Add($"{rawSym}{defaultUsSuffix}");
+            }
+            candidates.Add(rawSym);
+        }
+
+        return candidates;
+    }
+
+    private static decimal TryReadFlexibleDecimal(JsonElement obj, string propName)
+    {
+        if (!obj.TryGetProperty(propName, out var el)) return 0m;
+        if (el.ValueKind == JsonValueKind.Number && el.TryGetDecimal(out var d)) return d;
+        if (el.ValueKind == JsonValueKind.String) return StatementScannerService.ParseFlexibleDecimal(el.GetString());
+        return 0m;
     }
 
     private async Task<(int UpdatedCount, string SummaryMessage)> FetchViaGeminiSearchAsync(

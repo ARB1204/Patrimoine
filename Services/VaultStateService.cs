@@ -388,6 +388,14 @@ public class VaultStateService
         {
             imported.Settings.TwelveDataApiKey = Vault.Settings.TwelveDataApiKey;
         }
+        if (keepCurrentApiKey && string.IsNullOrWhiteSpace(imported.Settings.EodhdApiKey))
+        {
+            imported.Settings.EodhdApiKey = Vault.Settings.EodhdApiKey;
+        }
+        if (keepCurrentApiKey && string.IsNullOrWhiteSpace(imported.Settings.YahooProxyUrl))
+        {
+            imported.Settings.YahooProxyUrl = Vault.Settings.YahooProxyUrl;
+        }
         imported.Settings.InstrumentPriceSources ??= new(StringComparer.OrdinalIgnoreCase);
         imported.Settings.InstrumentTickers ??= new(StringComparer.OrdinalIgnoreCase);
         imported.Settings.LastSyncAt = DateTimeOffset.UtcNow;

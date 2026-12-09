@@ -128,6 +128,8 @@ public class AppSettings
     public string AiModel { get; set; } = "gemini-3.5-flash-lite";
     public string FinnhubApiKey { get; set; } = string.Empty;
     public string TwelveDataApiKey { get; set; } = string.Empty;
+    public string EodhdApiKey { get; set; } = string.Empty;
+    public string YahooProxyUrl { get; set; } = string.Empty;
     public Dictionary<string, string> InstrumentPriceSources { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, string> InstrumentTickers { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public string Theme { get; set; } = "auto"; // auto, light, dark
